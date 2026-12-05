@@ -1,12 +1,14 @@
-# Audio Cleanup & Analysis Tool
+# roomtone
+
+**Podcast audio repair and mastering.** Find every breath, click and pause. Then fix the take.
 
 [![Release](https://img.shields.io/github/v/release/Dilogoat/audio-tool?style=flat-square)](https://github.com/Dilogoat/audio-tool/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/Dilogoat/audio-tool/ci.yml?branch=main&style=flat-square)](https://github.com/Dilogoat/audio-tool/actions)
-[![Site source](https://img.shields.io/badge/site-source%20in%20docs%2F-6ee7ff?style=flat-square)](docs/)
+[![Site](https://img.shields.io/badge/site-audio--tool.sytes.net-4FD1E0?style=flat-square)](https://audio-tool.sytes.net/)
 
-Native C++ desktop application and CLI for detecting non-speech artifacts in long-form voice recordings — breaths, mouth clicks, and long pauses — with waveform visualization, batch processing, and surgical editing.
+roomtone is a native C++ desktop application and CLI for Windows that detects non-speech artifacts in long-form voice recordings — breaths, mouth clicks, and long pauses — with waveform visualization, batch processing, and surgical editing, then repairs and masters the take to −16 LUFS / −1 dBTP. The binaries keep their current names: `audio_tool.exe` (GUI) and `audio_tool_cli.exe` (CLI).
 
-**Project site source:** [`docs/`](docs/) contains the polished landing page. GitHub Pages can publish it once the repository is public or the account plan supports Pages for private repositories.
+**Website:** <https://audio-tool.sytes.net/> — source in [`docs/`](docs/), hosting kit and deploy scripts in [`deploy/`](deploy/README.md).
 
 ## Features
 
