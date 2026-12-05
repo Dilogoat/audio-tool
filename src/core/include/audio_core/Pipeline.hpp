@@ -3,6 +3,7 @@
 #include "audio_core/AudioFile.hpp"
 #include "audio_core/CompositeScore.hpp"
 #include "audio_core/Markers.hpp"
+#include "audio_core/Polish.hpp"
 #include "audio_core/SpectralCleaner.hpp"
 #include "audio_core/detectors/BreathDetector.hpp"
 #include "audio_core/detectors/PauseDetector.hpp"
@@ -23,6 +24,8 @@ struct PipelineConfig {
     BreathDetectorConfig breath{};
     CompositeScoreConfig score{};
     CleanConfig clean{};
+    // Repair + mastering chain for the polished render (all stages off by default).
+    PolishConfig polish{};
 
     bool detect_pauses = true;
     bool detect_clicks = true;
@@ -47,6 +50,10 @@ struct PipelineResult {
     int breath_count = 0;
     double peak_score = 0.0;
 
+    // Source measurements (always computed; cheap single passes).
+    LoudnessStats loudness{};
+    ClipAnalysis clipping{};
+
     bool cleaned_produced = false;
     std::vector<float> cleaned{};
 };
@@ -67,7 +74,9 @@ private:
 };
 
 // Writes a machine-readable per-file report (input metadata + marker summary).
+// `polish` (optional) is the PolishReport JSON of a polished render.
 void save_report_json(const std::string& path, const std::string& input_path,
-                      const PipelineResult& result);
+                      const PipelineResult& result,
+                      const nlohmann::json& polish = nlohmann::json());
 
 }  // namespace audio_core

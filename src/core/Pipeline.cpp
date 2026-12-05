@@ -34,6 +34,7 @@ json config_to_json(const PipelineConfig& c) {
           {"pause_weight", c.score.pause_weight},
           {"frame_duration_sec", c.score.frame_duration_sec}}},
         {"clean", {{"attenuation", c.clean.attenuation}, {"ramp_ms", c.clean.ramp_ms}}},
+        {"polish", c.polish.to_json()},
     };
 }
 
@@ -98,6 +99,9 @@ PipelineConfig PipelineConfig::from_json(const nlohmann::json& root) {
         read_into(cl, "ramp_ms", c.clean.ramp_ms);
         // "speech_floor_db" from older presets was never used; it is ignored.
     }
+    if (root.contains("polish")) {
+        c.polish = PolishConfig::from_json(root.at("polish"));
+    }
 
     return c;
 }
@@ -154,6 +158,10 @@ PipelineResult Pipeline::analyze(const AudioData& audio, bool produce_cleaned) c
         }
     }
 
+    result.loudness = measure_loudness(audio.samples, audio.sample_rate);
+    result.clipping = detect_clipping(audio.samples, audio.sample_rate, config_.polish.declip_cfg.min_run,
+                                      config_.polish.declip_cfg.level_fraction);
+
     CompositeScore scorer(config_.score);
     result.scores = scorer.compute(result.markers.all(), result.duration_sec);
     for (const auto& s : result.scores) {
@@ -170,7 +178,7 @@ PipelineResult Pipeline::analyze(const AudioData& audio, bool produce_cleaned) c
 }
 
 void save_report_json(const std::string& path, const std::string& input_path,
-                      const PipelineResult& result) {
+                      const PipelineResult& result, const nlohmann::json& polish) {
     json root{
         {"input", input_path},
         {"sample_rate", result.sample_rate},
@@ -183,7 +191,18 @@ void save_report_json(const std::string& path, const std::string& input_path,
           {"total", static_cast<int>(result.markers.all().size())}}},
         {"peak_composite_score", result.peak_score},
         {"cleaned_produced", result.cleaned_produced},
+        {"loudness",
+         {{"integrated_lufs", result.loudness.integrated_lufs},
+          {"loudness_range_lu", result.loudness.loudness_range_lu},
+          {"sample_peak_dbfs", result.loudness.sample_peak_dbfs},
+          {"true_peak_dbtp", result.loudness.true_peak_dbtp}}},
+        {"clipping",
+         {{"regions", result.clipping.regions.size()},
+          {"clipped_percent", result.clipping.clipped_percent}}},
     };
+    if (!polish.is_null()) {
+        root["polish"] = polish;
+    }
 
     json markers = json::array();
     for (const auto& m : result.markers.all()) {

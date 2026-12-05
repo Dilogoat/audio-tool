@@ -28,6 +28,17 @@ add_library(audio_core STATIC
     src/core/detectors/TransientDetector.cpp
     src/core/detectors/BreathDetector.cpp
     src/core/ml/OnnxInference.cpp
+    src/core/Loudness.cpp
+    src/core/Leveler.cpp
+    src/core/Biquad.cpp
+    src/core/VoiceFilters.cpp
+    src/core/Repair.cpp
+    src/core/NoiseReducer.cpp
+    src/core/RoomTone.cpp
+    src/core/RoomToneFill.cpp
+    src/core/PodcastExport.cpp
+    src/core/Polish.cpp
+    src/core/Sync.cpp
 )
 
 target_include_directories(audio_core PUBLIC
@@ -105,6 +116,17 @@ add_executable(audio_tests
     tests/unit/test_pipeline.cpp
     tests/unit/test_editor.cpp
     tests/unit/test_cleaner.cpp
+    tests/unit/test_loudness.cpp
+    tests/unit/test_leveler.cpp
+    tests/unit/test_biquad.cpp
+    tests/unit/test_voice_filters.cpp
+    tests/unit/test_repair.cpp
+    tests/unit/test_noise_reducer.cpp
+    tests/unit/test_room_tone.cpp
+    tests/unit/test_room_tone_fill.cpp
+    tests/unit/test_podcast_export.cpp
+    tests/unit/test_polish.cpp
+    tests/unit/test_sync.cpp
 )
 
 target_compile_definitions(audio_tests PRIVATE TEST_FIXTURES_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures")

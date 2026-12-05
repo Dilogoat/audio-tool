@@ -1,6 +1,7 @@
 #include "App.hpp"
 
 #include "audio_core/Formats.hpp"
+#include "audio_core/PodcastExport.hpp"
 
 #include <GLFW/glfw3.h>
 #include <imgui.h>
@@ -12,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <iostream>
@@ -79,10 +81,43 @@ std::string open_file_dialog() {
 #endif
 }
 
-std::string save_file_dialog() {
+std::string save_file_dialog(const char* title = "Export Cleaned Audio",
+                             const std::string& default_name = "cleaned.wav") {
 #ifdef _WIN32
     return run_file_dialog(true, "WAV Files (*.wav)\0*.wav\0All Files (*.*)\0*.*\0\0",
-                           "Export Cleaned Audio", "cleaned.wav", "wav");
+                           title, default_name.c_str(), "wav");
+#else
+    (void)title;
+    (void)default_name;
+    return {};
+#endif
+}
+
+std::string save_mp3_dialog(const std::string& default_name) {
+#ifdef _WIN32
+    return run_file_dialog(true, "MP3 Files (*.mp3)\0*.mp3\0All Files (*.*)\0*.*\0\0",
+                           "Export MP3", default_name.c_str(), "mp3");
+#else
+    (void)default_name;
+    return {};
+#endif
+}
+
+std::string open_cover_dialog() {
+#ifdef _WIN32
+    return run_file_dialog(false,
+                           "Images (*.jpg;*.jpeg;*.png)\0*.jpg;*.jpeg;*.png\0All Files (*.*)\0*.*\0\0",
+                           "Cover Image", nullptr, nullptr);
+#else
+    return {};
+#endif
+}
+
+std::string open_chapters_dialog() {
+#ifdef _WIN32
+    return run_file_dialog(false,
+                           "Chapters (*.json;*.txt)\0*.json;*.txt\0All Files (*.*)\0*.*\0\0",
+                           "Chapters File", nullptr, nullptr);
 #else
     return {};
 #endif
@@ -116,6 +151,90 @@ ImVec4 marker_swatch(audio_core::MarkerType type) {
     ImVec4 c = marker_color(type);
     c.w = 1.0f;
     return c;
+}
+
+const ImVec4 kWarnColor(1.0f, 0.62f, 0.25f, 1.0f);
+const ImVec4 kGoodColor(0.4f, 1.0f, 0.55f, 1.0f);
+const ImVec4 kClipSpanColor(1.0f, 0.1f, 0.1f, 0.45f);
+
+// Podcast delivery wants true peaks at or below -1 dBTP.
+constexpr double kTruePeakWarnDbtp = -1.0;
+
+// Config fields are doubles; SliderFloat on a reinterpret_cast double* would
+// write a float into half of a double.
+bool slider_double(const char* id, double* value, double lo, double hi, const char* format) {
+    return ImGui::SliderScalar(id, ImGuiDataType_Double, value, &lo, &hi, format);
+}
+
+template <std::size_t N>
+void copy_to_buffer(char (&dst)[N], const std::string& src) {
+    std::snprintf(dst, N, "%s", src.c_str());
+}
+
+void help_tooltip(const char* text) {
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("%s", text);
+    }
+}
+
+// The same stage set as the CLI's --polish-all.
+void apply_recommended_polish(audio_core::PolishConfig& p) {
+    p.declip = p.dehum = p.highpass = p.repair_clicks = p.denoise = p.deess = p.level = p.normalize = true;
+}
+
+struct LufsPreset {
+    const char* label;
+    double lufs;
+};
+constexpr LufsPreset kLufsPresets[] = {
+    {"-16 LUFS (podcast / Apple)", -16.0},
+    {"-19 LUFS (mono podcast)", -19.0},
+    {"-23 LUFS (EBU R128)", -23.0},
+};
+constexpr int kLufsPresetCount = static_cast<int>(sizeof(kLufsPresets) / sizeof(kLufsPresets[0]));
+
+int lufs_preset_index(double lufs) {
+    for (int i = 0; i < kLufsPresetCount; ++i) {
+        if (std::abs(kLufsPresets[i].lufs - lufs) < 1e-6) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+constexpr int kMp3Bitrates[] = {64, 96, 128, 192};
+
+// Loudness values at the measurement floor mean "nothing to measure".
+std::string format_lufs(double v) {
+    if (v <= audio_core::kLoudnessFloorLufs) {
+        return "--";
+    }
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%.1f", v);
+    return buf;
+}
+
+std::string format_peak(double v) {
+    if (v <= audio_core::kPeakFloorDb) {
+        return "--";
+    }
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%.1f", v);
+    return buf;
+}
+
+void peak_cell(double dbtp) {
+    const auto text = format_peak(dbtp);
+    if (dbtp > kTruePeakWarnDbtp) {
+        ImGui::TextColored(kWarnColor, "%s", text.c_str());
+        help_tooltip("True peak above -1 dBTP: may distort after MP3/AAC encoding.");
+    } else {
+        ImGui::TextUnformatted(text.c_str());
+    }
+}
+
+bool stage_ran(const audio_core::PolishReport& report, const char* stage) {
+    return std::find(report.stages_run.begin(), report.stages_run.end(), stage) != report.stages_run.end();
 }
 
 void apply_theme() {
@@ -271,6 +390,12 @@ void App::shutdown() {
     if (analysis_thread_.joinable()) {
         analysis_thread_.join();
     }
+    if (polish_thread_.joinable()) {
+        polish_thread_.join();
+    }
+    if (!window_) {
+        return;  // already shut down (shutdown() runs again from the destructor)
+    }
 
     ImPlot::DestroyContext();
     ImGui_ImplOpenGL3_Shutdown();
@@ -327,6 +452,7 @@ void App::run_analysis() {
             audio_core::RmsAnalyzer rms(audio->sample_rate, rms_window, (std::max)(1, rms_window / 2));
             auto rms_data = rms.analyze(audio->samples);
             auto spec = build_spectrogram_image(*audio);
+            auto stats = std::make_shared<const SourceStats>(SourceStats{result.loudness, result.clipping});
 
             std::lock_guard<std::mutex> lock(data_mutex_);
             if (generation != audio_generation_) {
@@ -341,7 +467,9 @@ void App::run_analysis() {
                 rms_frames_ = std::move(rms_data);
                 score_frames_ = std::move(result.scores);
                 spectrogram_ = std::move(spec);
+                source_stats_ = std::move(stats);
                 edited_cache_dirty_ = true;
+                ++markers_revision_;
                 edited_audio_.reset();
                 selected_marker_ = -1;
                 if (unmatched > 0) {
@@ -373,6 +501,7 @@ void App::start_playback_segment(double start_sec, double end_sec) {
     // so previews never freeze the UI.
     std::shared_ptr<const audio_core::AudioData> audio;
     std::shared_ptr<const std::vector<float>> edited_cache;
+    std::shared_ptr<const std::vector<float>> polished;
     std::vector<audio_core::Marker> markers;
     bool edited_dirty = true;
     std::uint64_t generation = 0;
@@ -381,8 +510,13 @@ void App::start_playback_segment(double start_sec, double end_sec) {
     const audio_core::EditConfig edit_cfg = edit_cfg_;
     {
         std::lock_guard<std::mutex> lock(data_mutex_);
+        if (source_kind == PlaybackSource::Polished && !polished_audio_) {
+            status_error_ = "No polished render yet: click Render Polished first";
+            return;
+        }
         audio = audio_;
         edited_cache = edited_audio_;
+        polished = polished_audio_;
         edited_dirty = edited_cache_dirty_ || !edited_audio_;
         markers = audio_core::exportable_markers(build_session_snapshot());
         generation = audio_generation_;
@@ -391,12 +525,15 @@ void App::start_playback_segment(double start_sec, double end_sec) {
     playhead_sec_ = start_sec;
     playing_ = true;
 
-    playback_thread_ = std::thread([this, start_sec, end_sec, audio, edited_cache, markers, edited_dirty,
+    playback_thread_ = std::thread([this, start_sec, end_sec, audio, edited_cache, polished, markers, edited_dirty,
                                     generation, source_kind, clean_cfg, edit_cfg]() {
         const int sample_rate = audio->sample_rate;
         const std::vector<float>* source = &audio->samples;
         std::shared_ptr<const std::vector<float>> edited = edited_cache;
-        if (source_kind == PlaybackSource::Edited) {
+        if (source_kind == PlaybackSource::Polished) {
+            // Same sample rate as the source; shorter only if cuts were applied.
+            source = polished.get();
+        } else if (source_kind == PlaybackSource::Edited) {
             if (edited_dirty) {
                 auto rendered = audio_core::apply_cuts(audio->samples, sample_rate, markers, edit_cfg);
                 edited = std::make_shared<const std::vector<float>>(std::move(rendered.samples));
@@ -497,6 +634,7 @@ audio_core::PipelineConfig App::current_config() const {
     cfg.breath = breath_cfg_;
     cfg.score = score_cfg_;
     cfg.clean = clean_cfg_;
+    cfg.polish = polish_cfg_;
     cfg.detect_pauses = detect_pauses_;
     cfg.detect_clicks = detect_clicks_;
     cfg.detect_breaths = detect_breaths_;
@@ -537,8 +675,167 @@ struct App::UiSnapshot {
     std::vector<audio_core::ScoreFrame> scores;
     std::vector<audio_core::ReviewDecision> review;
     std::shared_ptr<const SpectrogramImage> spec;
+    std::shared_ptr<const SourceStats> source_stats;
+    std::shared_ptr<const audio_core::PolishReport> polish_report;
     double duration = 0.0;
+    double polished_sec = 0.0;  // 0 when there is no polished render
+    bool polish_stale = false;  // settings or markers changed since the render
 };
+
+void App::reset_polish_state() {
+    source_stats_.reset();
+    polished_audio_.reset();
+    polish_report_.reset();
+    polished_signature_ = nlohmann::json();
+}
+
+nlohmann::json App::polish_signature() const {
+    nlohmann::json sig{
+        {"polish", polish_cfg_.to_json()},
+        {"clean", {clean_cfg_.attenuation, clean_cfg_.ramp_ms}},
+        {"generation", audio_generation_},
+        {"markers", markers_revision_},
+        {"cuts", polish_apply_cuts_},
+    };
+    if (polish_apply_cuts_) {
+        sig["edit"] = {edit_cfg_.cut_pauses, edit_cfg_.cut_clicks, edit_cfg_.cut_breaths, edit_cfg_.crossfade_ms,
+                       edit_cfg_.pause_keep_sec};
+    }
+    return sig;
+}
+
+void App::run_polish() {
+    if (!has_audio_ || analyzing_ || polishing_) {
+        return;
+    }
+    if (polish_thread_.joinable()) {
+        polish_thread_.join();
+    }
+
+    // Capture on the UI thread (the panel writes these without a lock).
+    // Markers are review-filtered exactly as the CLI does: rejected ones never
+    // reach the render.
+    const audio_core::PolishConfig cfg = polish_cfg_;
+    const audio_core::CleanConfig clean = clean_cfg_;
+    const audio_core::EditConfig edit = edit_cfg_;
+    const bool apply_cuts = polish_apply_cuts_;
+    std::shared_ptr<const audio_core::AudioData> audio;
+    std::vector<audio_core::Marker> markers;
+    std::uint64_t generation = 0;
+    nlohmann::json signature;
+    {
+        std::lock_guard<std::mutex> lock(data_mutex_);
+        audio = audio_;
+        markers = audio_core::exportable_markers(build_session_snapshot());
+        generation = audio_generation_;
+        signature = polish_signature();
+        status_error_.clear();
+    }
+
+    polish_task_ = "Rendering polish";
+    polishing_ = true;
+    polish_thread_ = std::thread([this, cfg, clean, edit, apply_cuts, audio, markers = std::move(markers), generation,
+                                  signature = std::move(signature)]() {
+        try {
+            auto result = audio_core::polish(audio->samples, audio->sample_rate, markers, cfg, clean,
+                                             apply_cuts ? &edit : nullptr);
+            auto samples = std::make_shared<const std::vector<float>>(std::move(result.samples));
+            auto report = std::make_shared<const audio_core::PolishReport>(std::move(result.report));
+            std::lock_guard<std::mutex> lock(data_mutex_);
+            if (generation == audio_generation_) {
+                polished_audio_ = std::move(samples);
+                polish_report_ = std::move(report);
+                polished_signature_ = signature;
+            }
+        } catch (const std::exception& ex) {
+            std::lock_guard<std::mutex> lock(data_mutex_);
+            status_error_ = std::string("Polish failed: ") + ex.what();
+        } catch (...) {
+            std::lock_guard<std::mutex> lock(data_mutex_);
+            status_error_ = "Polish failed";
+        }
+        polishing_ = false;
+    });
+}
+
+void App::export_polished_wav() {
+    std::shared_ptr<const std::vector<float>> polished;
+    int sample_rate = 0;
+    std::string stem;
+    {
+        std::lock_guard<std::mutex> lock(data_mutex_);
+        polished = polished_audio_;
+        sample_rate = audio_->sample_rate;
+        stem = std::filesystem::path(file_path_).stem().string();
+    }
+    if (!polished) {
+        return;
+    }
+    const auto path = save_file_dialog("Export Polished Audio", stem + ".polished.wav");
+    if (path.empty()) {
+        return;
+    }
+    try {
+        audio_core::AudioFile::save_mono(path, *polished, sample_rate);
+    } catch (const std::exception& ex) {
+        std::lock_guard<std::mutex> lock(data_mutex_);
+        status_error_ = std::string("Export failed: ") + ex.what();
+    }
+}
+
+void App::export_polished_mp3() {
+    if (polishing_) {
+        return;
+    }
+    std::shared_ptr<const std::vector<float>> polished;
+    int sample_rate = 0;
+    std::string stem;
+    {
+        std::lock_guard<std::mutex> lock(data_mutex_);
+        polished = polished_audio_;
+        sample_rate = audio_->sample_rate;
+        stem = std::filesystem::path(file_path_).stem().string();
+    }
+    if (!polished) {
+        return;
+    }
+    const auto path = save_mp3_dialog(stem + ".polished.mp3");
+    if (path.empty()) {
+        return;
+    }
+
+    audio_core::PodcastMetadata meta;
+    meta.title = mp3_.title[0] ? mp3_.title : stem;
+    meta.artist = mp3_.artist;
+    meta.album = mp3_.album;
+    meta.year = mp3_.year;
+    meta.cover_image_path = mp3_.cover_path;
+    const std::string chapters_path = mp3_.chapters_path;
+    audio_core::Mp3Config mp3cfg;
+    mp3cfg.bitrate_kbps = kMp3Bitrates[std::clamp(mp3_.bitrate_index, 0, 3)];
+
+    if (polish_thread_.joinable()) {
+        polish_thread_.join();
+    }
+    polish_task_ = "Encoding MP3";
+    polishing_ = true;
+    polish_thread_ = std::thread([this, path, polished, sample_rate, meta = std::move(meta), chapters_path,
+                                  mp3cfg]() mutable {
+        try {
+            if (!chapters_path.empty()) {
+                meta.chapters = audio_core::load_chapters(chapters_path);
+            }
+            audio_core::export_mp3(path, *polished, sample_rate, meta, mp3cfg);
+        } catch (const std::exception& ex) {
+            std::lock_guard<std::mutex> lock(data_mutex_);
+            status_error_ = std::string("MP3 export failed: ") + ex.what();
+        } catch (...) {
+            std::lock_guard<std::mutex> lock(data_mutex_);
+            status_error_ = "MP3 export failed";
+        }
+        polishing_ = false;
+    });
+}
 
 void App::open_audio() {
     const auto path = open_file_dialog();
@@ -561,6 +858,8 @@ void App::open_audio() {
         spectrogram_.reset();
         edited_audio_.reset();
         edited_cache_dirty_ = true;
+        ++markers_revision_;
+        reset_polish_state();
         selected_marker_ = -1;
         status_error_.clear();
         view_start_sec_ = 0.0;
@@ -597,6 +896,8 @@ void App::load_session() {
         breath_cfg_ = session.config.breath;
         score_cfg_ = session.config.score;
         clean_cfg_ = session.config.clean;
+        polish_cfg_ = session.config.polish;
+        lufs_custom_ = lufs_preset_index(polish_cfg_.loudness.target_lufs) < 0;
         detect_pauses_ = session.config.detect_pauses;
         detect_clicks_ = session.config.detect_clicks;
         detect_breaths_ = session.config.detect_breaths;
@@ -619,6 +920,8 @@ void App::load_session() {
         spectrogram_.reset();
         edited_audio_.reset();
         edited_cache_dirty_ = true;
+        ++markers_revision_;
+        reset_polish_state();
         selected_marker_ = -1;
         decision_request_index_ = -1;
         view_start_sec_ = 0.0;
@@ -631,7 +934,9 @@ void App::load_session() {
 }
 
 void App::render_toolbar() {
-    const bool busy = analyzing_;
+    // Opening a file, loading a session or re-analyzing while a polish render
+    // or MP3 encode runs is blocked, like during analysis.
+    const bool busy = analyzing_ || polishing_;
 
     ImGui::BeginDisabled(busy);
     if (ImGui::Button("Open", ImVec2(78, 0))) {
@@ -743,7 +1048,10 @@ void App::render_toolbar() {
 
     if (busy) {
         ImGui::SameLine();
-        ImGui::TextColored(ImVec4(1.0f, 0.82f, 0.2f, 1.0f), "Analyzing...");
+        static const char kSpinner[] = "|/-\\";
+        const char spin = kSpinner[static_cast<int>(ImGui::GetTime() * 10.0) & 3];
+        ImGui::TextColored(ImVec4(1.0f, 0.82f, 0.2f, 1.0f), "%s... %c",
+                           analyzing_ ? "Analyzing" : polish_task_, spin);
     }
     std::string error;
     {
@@ -777,9 +1085,9 @@ void App::render_sidebar(const UiSnapshot& snap) {
     ImGui::Dummy(ImVec2(0, 6));
 
     ImGui::TextDisabled("PLAYBACK");
-    const char* source_labels[] = {"Original", "Cleaned", "Edited"};
+    const char* source_labels[] = {"Original", "Cleaned", "Edited", "Polished"};
     int source_idx = static_cast<int>(playback_source_);
-    if (ImGui::Combo("Source", &source_idx, source_labels, 3)) {
+    if (ImGui::Combo("Source", &source_idx, source_labels, 4)) {
         playback_source_ = static_cast<PlaybackSource>(source_idx);
         stop_playback();
     }
@@ -815,15 +1123,15 @@ void App::render_sidebar(const UiSnapshot& snap) {
     ImGui::TextDisabled("DETECTOR SETTINGS");
     ImGui::PushItemWidth(-1);
     ImGui::Text("Pause RMS threshold");
-    ImGui::SliderFloat("##prms", reinterpret_cast<float*>(&pause_cfg_.rms_threshold), 0.001f, 0.1f, "%.4f");
+    slider_double("##prms", &pause_cfg_.rms_threshold, 0.001, 0.1, "%.4f");
     ImGui::Text("Pause min duration (s)");
-    ImGui::SliderFloat("##pdur", reinterpret_cast<float*>(&pause_cfg_.min_duration_sec), 0.1f, 3.0f, "%.2f");
+    slider_double("##pdur", &pause_cfg_.min_duration_sec, 0.1, 3.0, "%.2f");
     ImGui::Text("Click spike ratio");
-    ImGui::SliderFloat("##cspk", reinterpret_cast<float*>(&transient_cfg_.spike_ratio), 2.0f, 12.0f, "%.1f");
+    slider_double("##cspk", &transient_cfg_.spike_ratio, 2.0, 12.0, "%.1f");
     ImGui::Text("Breath HF ratio");
-    ImGui::SliderFloat("##bhf", reinterpret_cast<float*>(&breath_cfg_.hf_ratio_threshold), 0.3f, 0.9f, "%.2f");
+    slider_double("##bhf", &breath_cfg_.hf_ratio_threshold, 0.3, 0.9, "%.2f");
     ImGui::Text("Clean attenuation");
-    ImGui::SliderFloat("##clean", reinterpret_cast<float*>(&clean_cfg_.attenuation), 0.0f, 1.0f, "%.2f");
+    slider_double("##clean", &clean_cfg_.attenuation, 0.0, 1.0, "%.2f");
     ImGui::PopItemWidth();
 
     ImGui::Dummy(ImVec2(0, 6));
@@ -833,7 +1141,7 @@ void App::render_sidebar(const UiSnapshot& snap) {
     ImGui::Checkbox("Cut breaths", &edit_cfg_.cut_breaths);
     ImGui::PushItemWidth(-1);
     ImGui::Text("Crossfade (ms)");
-    ImGui::SliderFloat("##xfade", reinterpret_cast<float*>(&edit_cfg_.crossfade_ms), 0.0f, 30.0f, "%.1f");
+    slider_double("##xfade", &edit_cfg_.crossfade_ms, 0.0, 30.0, "%.1f");
     ImGui::PopItemWidth();
 
     ImGui::Dummy(ImVec2(0, 6));
@@ -843,6 +1151,10 @@ void App::render_sidebar(const UiSnapshot& snap) {
         view_start_sec_ = 0.0;
         view_end_sec_ = (std::min)(30.0, snap.duration);
     }
+
+    ImGui::Dummy(ImVec2(0, 6));
+    render_loudness_readout(snap);
+    render_polish_panel(snap);
 
     ImGui::Dummy(ImVec2(0, 6));
     ImGui::Separator();
@@ -869,7 +1181,9 @@ void App::render_sidebar(const UiSnapshot& snap) {
     legend(audio_core::MarkerType::Breath, "Breath");
 
     ImGui::Dummy(ImVec2(0, 4));
-    ImGui::BeginChild("marker_list", ImVec2(0, 0), true);
+    // Keep the list usable when the panels above are expanded; the sidebar
+    // scrolls instead of squashing it.
+    ImGui::BeginChild("marker_list", ImVec2(0, (std::max)(ImGui::GetContentRegionAvail().y, 220.0f)), true);
     if (snap.markers.all().empty()) {
         ImGui::TextDisabled("Run Analyze to detect events.");
     }
@@ -909,6 +1223,316 @@ void App::render_sidebar(const UiSnapshot& snap) {
         }
     }
     ImGui::EndChild();
+}
+
+void App::render_loudness_readout(const UiSnapshot& snap) {
+    if (!ImGui::CollapsingHeader("LOUDNESS", ImGuiTreeNodeFlags_DefaultOpen)) {
+        return;
+    }
+    const audio_core::PolishReport* report = snap.polish_report.get();
+    if (!snap.source_stats && !report) {
+        ImGui::TextDisabled("Run Analyze to measure loudness.");
+        return;
+    }
+    // The report's "before" is the same source measurement, so it stands in
+    // when a render exists but Analyze has not been run since loading.
+    const audio_core::LoudnessStats& src =
+        snap.source_stats ? snap.source_stats->loudness : report->loudness_before;
+
+    const int cols = report ? 3 : 2;
+    if (ImGui::BeginTable("##loudness", cols, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg)) {
+        ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthStretch, 1.4f);
+        ImGui::TableSetupColumn("Source", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        if (report) {
+            ImGui::TableSetupColumn("Polished", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        }
+        ImGui::TableHeadersRow();
+
+        const auto row = [&](const char* label, const std::string& before, const std::string& after) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(label);
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(before.c_str());
+            if (report) {
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(after.c_str());
+            }
+        };
+        const auto lu = [](double v) {
+            char buf[32];
+            std::snprintf(buf, sizeof(buf), "%.1f", v);
+            return std::string(buf);
+        };
+        row("Integrated LUFS", format_lufs(src.integrated_lufs),
+            report ? format_lufs(report->loudness_after.integrated_lufs) : "");
+        row("LRA (LU)", lu(src.loudness_range_lu), report ? lu(report->loudness_after.loudness_range_lu) : "");
+
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        ImGui::TextUnformatted("True peak dBTP");
+        ImGui::TableNextColumn();
+        peak_cell(src.true_peak_dbtp);
+        if (report) {
+            ImGui::TableNextColumn();
+            peak_cell(report->loudness_after.true_peak_dbtp);
+        }
+        ImGui::EndTable();
+    }
+
+    if (snap.source_stats) {
+        const auto& clip = snap.source_stats->clipping;
+        if (clip.regions.empty()) {
+            ImGui::TextDisabled("No clipping detected");
+        } else {
+            ImGui::TextColored(kWarnColor, "Clipped: %.3f%% (%d regions)", clip.clipped_percent,
+                               static_cast<int>(clip.regions.size()));
+            help_tooltip("Clipped regions are drawn as red spans on the waveform. Enable Declip to repair them.");
+        }
+    }
+
+    if (!report) {
+        return;
+    }
+    ImGui::Dummy(ImVec2(0, 2));
+    ImGui::TextDisabled("Last render");
+    if (snap.polish_stale) {
+        ImGui::SameLine();
+        ImGui::TextColored(kWarnColor, "(stale)");
+        help_tooltip("Settings or markers changed since this render. Click Render Polished again.");
+    }
+    if (report->stages_run.empty()) {
+        ImGui::BulletText("No stages enabled (copy of the source)");
+    }
+    if (stage_ran(*report, "declip")) {
+        ImGui::BulletText("Declip: %d region(s) repaired", report->clip_regions_repaired);
+    }
+    if (stage_ran(*report, "dehum")) {
+        if (report->hum_detected) {
+            ImGui::BulletText("Hum detected @ %.0f Hz, removed", report->hum_fundamental_hz);
+        } else {
+            ImGui::BulletText("No hum detected");
+        }
+    }
+    if (stage_ran(*report, "highpass")) {
+        ImGui::BulletText("Plosives suppressed: %d", report->plosives_suppressed);
+    }
+    if (stage_ran(*report, "repair_clicks")) {
+        ImGui::BulletText("Clicks repaired: %d (%d skipped)", report->clicks_repaired, report->clicks_skipped);
+    }
+    if (stage_ran(*report, "denoise")) {
+        ImGui::BulletText("Noise floor %.1f -> %.1f dBFS", report->noise_floor_before_dbfs,
+                          report->noise_floor_after_dbfs);
+    }
+    if (stage_ran(*report, "deess")) {
+        ImGui::BulletText("Sibilance events: %d", report->sibilance_events);
+    }
+    if (stage_ran(*report, "breaths:room_tone")) {
+        ImGui::BulletText("Breaths filled with room tone: %d", report->breaths_filled);
+    }
+    if (stage_ran(*report, "breaths:attenuate")) {
+        ImGui::BulletText("Breaths attenuated");
+    }
+    if (stage_ran(*report, "cuts")) {
+        ImGui::BulletText("Cut %d region(s), %.2f s removed", report->regions_cut, report->removed_sec);
+    }
+    if (stage_ran(*report, "level")) {
+        ImGui::BulletText("Leveler gain %+.1f .. %+.1f dB", report->leveler_min_gain_db,
+                          report->leveler_max_gain_db);
+    }
+    if (stage_ran(*report, "normalize")) {
+        ImGui::BulletText("Normalize gain %+.1f dB", report->normalize_gain_db);
+    }
+}
+
+void App::render_polish_stages() {
+    auto& p = polish_cfg_;
+    if (ImGui::Button("Recommended", ImVec2(-1, 0))) {
+        apply_recommended_polish(p);
+    }
+    help_tooltip("Enable the same stages as the CLI's --polish-all:\n"
+                 "declip, dehum, high-pass, repair clicks, denoise, de-ess, leveler, normalize.");
+
+    ImGui::TextDisabled("Stages (applied in this order)");
+    ImGui::Checkbox("Declip", &p.declip);
+    help_tooltip("Reconstruct clipped peaks.");
+    ImGui::Checkbox("De-hum (50/60 Hz auto)", &p.dehum);
+    ImGui::Checkbox("High-pass / plosives", &p.highpass);
+    help_tooltip("Rumble high-pass plus plosive (p/b pop) suppression.");
+    ImGui::Checkbox("Repair clicks", &p.repair_clicks);
+    help_tooltip("Re-synthesise detected click markers (needs Analyze).");
+    ImGui::Checkbox("Denoise", &p.denoise);
+
+    ImGui::PushItemWidth(-1);
+    if (p.denoise) {
+        ImGui::Indent();
+        ImGui::Text("Reduction (dB)");
+        slider_double("##nr_db", &p.noise.reduction_db, 0.0, 30.0, "%.1f dB");
+        ImGui::Unindent();
+    }
+    ImGui::Checkbox("De-ess", &p.deess);
+
+    const char* breath_labels[] = {"Keep", "Attenuate", "Room tone"};
+    int breath_idx = static_cast<int>(p.breath_mode);
+    ImGui::Text("Breaths");
+    if (ImGui::Combo("##breath_mode", &breath_idx, breath_labels, 3)) {
+        p.breath_mode = static_cast<audio_core::BreathMode>(breath_idx);
+    }
+    help_tooltip("What to do with breath markers (needs Analyze).\n"
+                 "Room tone replaces them with noise captured from the recording's pauses.");
+
+    ImGui::Checkbox("Leveler", &p.level);
+    help_tooltip("Slow automatic gain riding towards an even speech level.");
+    ImGui::Checkbox("Normalize loudness", &p.normalize);
+    if (p.normalize) {
+        ImGui::Indent();
+        ImGui::Text("Target");
+        const int preset = lufs_custom_ ? -1 : lufs_preset_index(p.loudness.target_lufs);
+        const char* preview = preset >= 0 ? kLufsPresets[preset].label : "Custom";
+        if (ImGui::BeginCombo("##lufs_target", preview)) {
+            for (int i = 0; i < kLufsPresetCount; ++i) {
+                if (ImGui::Selectable(kLufsPresets[i].label, preset == i)) {
+                    p.loudness.target_lufs = kLufsPresets[i].lufs;
+                    lufs_custom_ = false;
+                }
+            }
+            if (ImGui::Selectable("Custom", preset < 0)) {
+                lufs_custom_ = true;
+            }
+            ImGui::EndCombo();
+        }
+        if (preset < 0) {
+            if (ImGui::InputDouble("##lufs_custom", &p.loudness.target_lufs, 0.5, 1.0, "%.1f LUFS")) {
+                p.loudness.target_lufs = std::clamp(p.loudness.target_lufs, -40.0, -5.0);
+            }
+        }
+        ImGui::Text("True-peak ceiling");
+        slider_double("##tp_ceiling", &p.loudness.true_peak_ceiling_dbtp, -6.0, 0.0, "%.1f dBTP");
+        ImGui::Unindent();
+    }
+
+    ImGui::Checkbox("Apply cuts (CUT settings)", &polish_apply_cuts_);
+    help_tooltip("Also remove the marker types ticked under CUT from the polished render.");
+    ImGui::Text("Pause keep (s)");
+    if (slider_double("##pause_keep", &edit_cfg_.pause_keep_sec, 0.0, 1.5, "%.2f s")) {
+        std::lock_guard<std::mutex> lock(data_mutex_);
+        edited_cache_dirty_ = true;
+    }
+    help_tooltip("When cutting pauses, shorten them to this length instead of removing them.\n"
+                 "Used by the polished render and Export Edited WAV.");
+    ImGui::PopItemWidth();
+}
+
+void App::render_polish_actions(const UiSnapshot& snap) {
+    const bool busy = analyzing_ || polishing_;
+    ImGui::BeginDisabled(!has_audio_ || busy);
+    if (ImGui::Button("Render Polished", ImVec2(-1, 0))) {
+        run_polish();
+    }
+    ImGui::EndDisabled();
+    if (has_audio_ && snap.markers.all().empty() && !snap.source_stats) {
+        ImGui::TextDisabled("Tip: Analyze first so clicks, breaths\nand pauses can be repaired.");
+    }
+    if (snap.polished_sec > 0.0) {
+        ImGui::TextDisabled("Rendered %.2f s", snap.polished_sec);
+        if (snap.polish_stale) {
+            ImGui::SameLine();
+            ImGui::TextColored(kWarnColor, "- stale");
+        } else {
+            ImGui::SameLine();
+            ImGui::TextColored(kGoodColor, "- up to date");
+        }
+    }
+
+    ImGui::BeginDisabled(snap.polished_sec <= 0.0 || busy);
+    if (ImGui::Button("Export Polished WAV", ImVec2(-1, 0))) {
+        export_polished_wav();
+    }
+    if (ImGui::Button("Export MP3...", ImVec2(-1, 0))) {
+        if (mp3_.title[0] == '\0') {
+            copy_to_buffer(mp3_.title, std::filesystem::path(file_path_).stem().string());
+        }
+        open_mp3_popup_ = true;
+    }
+    ImGui::EndDisabled();
+}
+
+void App::render_polish_panel(const UiSnapshot& snap) {
+    if (!ImGui::CollapsingHeader("POLISH (repair + master)")) {
+        return;
+    }
+    render_polish_stages();
+    ImGui::Dummy(ImVec2(0, 4));
+    render_polish_actions(snap);
+}
+
+void App::render_mp3_popup() {
+    if (open_mp3_popup_) {
+        ImGui::OpenPopup("Export MP3");
+        open_mp3_popup_ = false;
+    }
+    ImGui::SetNextWindowSize(ImVec2(540, 0), ImGuiCond_Appearing);
+    if (!ImGui::BeginPopupModal("Export MP3", nullptr, ImGuiWindowFlags_NoSavedSettings)) {
+        return;
+    }
+    ImGui::TextDisabled("Encodes the last polished render (mono CBR, ID3v2.3 tags).");
+    ImGui::Dummy(ImVec2(0, 2));
+
+    const float label_w = 90.0f;
+    const auto label = [&](const char* text) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(text);
+        ImGui::SameLine(label_w);
+    };
+    const float browse_w = 80.0f;
+    ImGui::PushItemWidth(-1);
+    label("Title");
+    ImGui::InputText("##mp3_title", mp3_.title, sizeof(mp3_.title));
+    label("Artist");
+    ImGui::InputText("##mp3_artist", mp3_.artist, sizeof(mp3_.artist));
+    label("Album");
+    ImGui::InputText("##mp3_album", mp3_.album, sizeof(mp3_.album));
+    label("Year");
+    ImGui::InputText("##mp3_year", mp3_.year, sizeof(mp3_.year), ImGuiInputTextFlags_CharsDecimal);
+    ImGui::PopItemWidth();
+
+    label("Cover");
+    ImGui::SetNextItemWidth(-browse_w - ImGui::GetStyle().ItemSpacing.x);
+    ImGui::InputTextWithHint("##mp3_cover", "optional JPEG/PNG", mp3_.cover_path, sizeof(mp3_.cover_path));
+    ImGui::SameLine();
+    if (ImGui::Button("Browse##cover", ImVec2(browse_w, 0))) {
+        const auto path = open_cover_dialog();
+        if (!path.empty()) {
+            copy_to_buffer(mp3_.cover_path, path);
+        }
+    }
+    label("Chapters");
+    ImGui::SetNextItemWidth(-browse_w - ImGui::GetStyle().ItemSpacing.x);
+    ImGui::InputTextWithHint("##mp3_chapters", "optional .json / .txt", mp3_.chapters_path,
+                             sizeof(mp3_.chapters_path));
+    ImGui::SameLine();
+    if (ImGui::Button("Browse##chapters", ImVec2(browse_w, 0))) {
+        const auto path = open_chapters_dialog();
+        if (!path.empty()) {
+            copy_to_buffer(mp3_.chapters_path, path);
+        }
+    }
+
+    label("Bitrate");
+    const char* bitrate_labels[] = {"64 kbps", "96 kbps", "128 kbps", "192 kbps"};
+    ImGui::SetNextItemWidth(140);
+    ImGui::Combo("##mp3_bitrate", &mp3_.bitrate_index, bitrate_labels, 4);
+
+    ImGui::Dummy(ImVec2(0, 4));
+    if (ImGui::Button("Export...", ImVec2(120, 0))) {
+        ImGui::CloseCurrentPopup();
+        export_polished_mp3();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel", ImVec2(120, 0))) {
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
 }
 
 void App::render_plots(const UiSnapshot& snap) {
@@ -989,6 +1613,23 @@ void App::render_plots(const UiSnapshot& snap) {
         }
 
         draw_markers(-1.05, 1.05);
+        if (snap.source_stats) {
+            for (const auto& r : snap.source_stats->clipping.regions) {
+                if (r.end_sec < view_start_sec_ || r.start_sec > view_end_sec_) {
+                    continue;
+                }
+                // Clip runs are only a few ms; keep them visible when zoomed out.
+                const double min_w = (view_end_sec_ - view_start_sec_) * 0.002;
+                const double mid = (r.start_sec + r.end_sec) * 0.5;
+                const double half = (std::max)((r.end_sec - r.start_sec) * 0.5, min_w * 0.5);
+                const double xs_fill[2] = {mid - half, mid + half};
+                const double ys_lo[2] = {-1.05, -1.05};
+                const double ys_hi[2] = {1.05, 1.05};
+                ImPlot::PlotShaded("##clip", xs_fill, ys_lo, ys_hi, 2,
+                                   ImPlotSpec(ImPlotProp_FillColor, kClipSpanColor, ImPlotProp_FillAlpha,
+                                              kClipSpanColor.w));
+            }
+        }
         if (!xs.empty()) {
             ImPlot::PlotLine("waveform", xs.data(), ys.data(), static_cast<int>(xs.size()),
                              ImPlotSpec(ImPlotProp_LineColor, ImVec4(0.45f, 0.78f, 1.0f, 1.0f)));
@@ -1088,6 +1729,7 @@ void App::render_ui() {
                 selected_marker_ = static_cast<int>(markers_.all().size()) - 1;
             }
             edited_cache_dirty_ = true;
+            ++markers_revision_;
         }
         marker_remove_request_ = -1;
         preview_request = preview_marker_request_;
@@ -1100,6 +1742,7 @@ void App::render_ui() {
             review_decisions_[static_cast<std::size_t>(decision_request_index_)] =
                 decision_request_value_;
             edited_cache_dirty_ = true;
+            ++markers_revision_;
         }
         decision_request_index_ = -1;
 
@@ -1109,9 +1752,15 @@ void App::render_ui() {
         snap.scores = score_frames_;
         snap.review = review_decisions_;
         snap.spec = spectrogram_;
+        snap.source_stats = source_stats_;
+        snap.polish_report = polish_report_;
         snap.duration = audio_->samples.empty()
                             ? 0.0
                             : static_cast<double>(audio_->samples.size()) / audio_->sample_rate;
+        if (polished_audio_ && audio_->sample_rate > 0) {
+            snap.polished_sec = static_cast<double>(polished_audio_->size()) / audio_->sample_rate;
+            snap.polish_stale = polish_signature() != polished_signature_;
+        }
     }
     if (preview_request >= 0) {
         preview_marker_at(preview_request);
@@ -1140,6 +1789,8 @@ void App::render_ui() {
     ImGui::BeginChild("##plots", ImVec2(0, 0), false);
     render_plots(snap);
     ImGui::EndChild();
+
+    render_mp3_popup();
 
     ImGui::End();
     ImGui::PopStyleVar(2);

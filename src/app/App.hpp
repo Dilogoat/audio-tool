@@ -51,7 +51,20 @@ private:
     audio_core::Session build_session_snapshot() const;
     audio_core::PipelineConfig current_config() const;
 
-    enum class PlaybackSource { Original, Cleaned, Edited };
+    // Polish (repair + mastering) render and podcast export.
+    void render_polish_panel(const UiSnapshot& snap);
+    void render_polish_stages();
+    void render_polish_actions(const UiSnapshot& snap);
+    void render_mp3_popup();
+    void render_loudness_readout(const UiSnapshot& snap);
+    void run_polish();
+    void export_polished_wav();
+    void export_polished_mp3();
+    // Everything the polished render depends on, used to flag a stale render.
+    nlohmann::json polish_signature() const;
+    void reset_polish_state();  // callers hold data_mutex_
+
+    enum class PlaybackSource { Original, Cleaned, Edited, Polished };
 
     GLFWwindow* window_ = nullptr;
     std::string file_path_;
@@ -61,6 +74,9 @@ private:
     // Bumped whenever a new file or session is loaded; background work started
     // against an older generation discards its results.
     std::uint64_t audio_generation_ = 0;
+    // Bumped whenever the marker set or a review decision changes; part of the
+    // polish signature so a render made from older markers shows as stale.
+    std::uint64_t markers_revision_ = 0;
     audio_core::Markers markers_;
     std::vector<audio_core::ReviewDecision> review_decisions_;
     std::vector<audio_core::RmsFrame> rms_frames_;
@@ -79,6 +95,17 @@ private:
     static std::shared_ptr<const SpectrogramImage> build_spectrogram_image(const audio_core::AudioData& audio);
     std::shared_ptr<const std::vector<float>> edited_audio_;
     std::string status_error_;
+
+    // Source measurements from the last Analyze (loudness + clipping).
+    struct SourceStats {
+        audio_core::LoudnessStats loudness;
+        audio_core::ClipAnalysis clipping;
+    };
+    std::shared_ptr<const SourceStats> source_stats_;
+    // Last polished render, its report and the settings it was rendered with.
+    std::shared_ptr<const std::vector<float>> polished_audio_;
+    std::shared_ptr<const audio_core::PolishReport> polish_report_;
+    nlohmann::json polished_signature_;
 
     bool has_audio_ = false;
     std::atomic<bool> analyzing_{false};
@@ -107,6 +134,27 @@ private:
     bool detect_pauses_ = true;
     bool detect_clicks_ = true;
     bool detect_breaths_ = true;
+
+    audio_core::PolishConfig polish_cfg_{};
+    bool polish_apply_cuts_ = false;  // apply the CUT settings in the polished render
+    bool lufs_custom_ = false;        // target LUFS combo shows "Custom"
+    // Render and MP3 encode share one worker; polish_task_ names the running job
+    // (UI thread only).
+    std::atomic<bool> polishing_{false};
+    const char* polish_task_ = "";
+    std::thread polish_thread_;
+
+    struct Mp3Fields {
+        char title[256] = "";
+        char artist[256] = "";
+        char album[256] = "";
+        char year[16] = "";
+        char cover_path[1024] = "";
+        char chapters_path[1024] = "";
+        int bitrate_index = 1;  // 64 / 96 / 128 / 192
+    };
+    Mp3Fields mp3_{};
+    bool open_mp3_popup_ = false;
 
     std::atomic<bool> playing_{false};
     std::atomic<double> playhead_sec_{0.0};

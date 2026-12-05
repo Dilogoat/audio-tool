@@ -14,7 +14,11 @@ Native C++ desktop application and CLI for detecting non-speech artifacts in lon
 |------|----------------|
 | **Detection** | Pause (RMS), click/plosive (transient), breath (spectral HF) |
 | **Visualization** | Waveform, RMS envelope, composite heatmap, spectrogram (ImGui + ImPlot) |
-| **Remediation** | Attenuation of breaths/clicks (`--clean`) or physical cut + crossfade (`--cut`) |
+| **Remediation** | Attenuation of breaths/clicks (`--clean`) or physical cut + crossfade (`--cut`), pause shortening (`--pause-keep`) |
+| **Repair & mastering** | Polish chain: declipping, 50/60 Hz hum removal, high-pass + plosive suppression, click repair by interpolation, noise reduction, de-essing, breaths → room tone, speech leveler, BS.1770 loudness normalization with true-peak limiting |
+| **Metering** | Integrated LUFS, loudness range, sample + true peak, and clipping in every report |
+| **Publishing** | MP3 with ID3v2.3 tags, cover art and chapters (CHAP/CTOC) from a text or Podlove JSON file |
+| **Double-ender sync** | Aligns separately recorded tracks to the call recording: GCC-PHAT offset + clock-drift correction, rendered onto the reference timeline |
 | **Export** | JSON markers, pro-editor sidecars (CSV, EDL, FCP XML, Reaper, Audition, Audacity), cleaned/edited WAV |
 | **Batch** | Headless CLI with presets, logging, JSON reports, recursive folders |
 | **Safety** | Source files are never modified — all outputs go to a separate folder |
@@ -25,7 +29,7 @@ Native C++ desktop application and CLI for detecting non-speech artifacts in lon
 
 `WAV` · `MP3` · `FLAC` · `OGG` · `Opus` · `AIFF` · `CAF` · `W64` / `RF64`
 
-**Export** (analysis outputs): mono 16-bit PCM `WAV` (cleaned / edited) at the source sample rate, plus JSON and label sidecars. Multi-channel sources are mixed down to mono for analysis and for these audio outputs.
+**Export** (analysis outputs): mono 16-bit PCM `WAV` (cleaned / edited / polished) at the source sample rate, CBR `MP3` with ID3 tags (`--mp3`, 8–48 kHz sources), plus JSON and label sidecars. Multi-channel sources are mixed down to mono for analysis and for these audio outputs.
 
 > MP3 and Opus decoding require the `mpeg` and `external-libs` libsndfile features — already enabled in `vcpkg.json`.
 
@@ -77,6 +81,16 @@ audio_tool_cli watch "D:\recordings\inbox" --once --settle-ms 0
 # QA pass over a folder of real recordings
 python scripts\qa_batch.py "D:\recordings" --out qa-out
 
+# Repair + master an episode: -16 LUFS, -1 dBTP, breaths replaced by room tone
+audio_tool_cli analyze "D:\recordings\episode.wav" --polish-all --breaths room_tone
+
+# Same, from a preset, with pauses shortened to 0.4 s and a tagged MP3 with chapters
+audio_tool_cli analyze "D:\recordings\episode.wav" --config presets\podcast-polish.json --polish `
+  --cut pauses --pause-keep 0.4 --mp3 --title "Ep 12" --artist "My Show" --cover art.jpg --chapters ep12.txt
+
+# Line up each guest's local recording with the call recording (offset + clock drift)
+audio_tool_cli sync "D:\recordings\call.wav" "D:\recordings\guest1.wav" "D:\recordings\guest2.wav" --out-dir "D:\aligned"
+
 # Write a default config you can edit
 audio_tool_cli init-config mypreset.json
 
@@ -96,6 +110,8 @@ For input `<name>.<ext>` (written to the output folder, never over the source):
 | `<name>.cleaned.wav` | `--clean` |
 | `<name>.edited.wav` | `--cut` |
 | `<name>.labels.txt` | `--labels` |
+| `<name>.polished.wav` | `--polish`, `--polish-all` or any polish stage flag |
+| `<name>.polished.mp3` | `--mp3` |
 | `<name>.markers.csv` | `--export-markers` (includes `csv`) |
 | `<name>.markers.edl` | `--export-markers` (includes `edl`) |
 | `<name>.markers.fcpxml` | `--export-markers` (includes `fcpxml`) |
@@ -104,9 +120,41 @@ For input `<name>.<ext>` (written to the output folder, never over the source):
 | `batch-summary.json` | Batch mode |
 | `watch-state.json` | Watch mode dedupe/resume state |
 
+### Polish chain
+
+`--polish` renders `<name>.polished.wav` with the stages enabled in the preset's `polish` block (see [`presets/podcast-polish.json`](presets/podcast-polish.json)); `--polish-all` switches on the recommended chain. Individual stage flags switch on one stage each (and imply `--polish`):
+
+| Flag | Stage |
+|------|-------|
+| `--declip` | Rebuild clipped peaks with constrained AR (LSAR) interpolation |
+| `--dehum` | Auto-detect 50/60 Hz mains hum and notch its harmonics (no-op when none is found) |
+| `--highpass` | 80 Hz Butterworth high-pass + dynamic low-band plosive suppression |
+| `--repair-clicks` | Re-synthesize detected clicks from surrounding audio instead of ducking them |
+| `--denoise [dB]` | Spectral-gating noise reduction; noise profile learned from detected pauses (default 12 dB) |
+| `--deess` | Split-band de-esser (5–9 kHz) |
+| `--breaths keep\|attenuate\|room_tone` | How breaths are treated; `room_tone` fills them with room tone captured from the recording |
+| `--level` | Speech auto-leveler so quiet and loud speakers sit together |
+| `--normalize [LUFS]` | BS.1770-4 loudness normalization (default -16) with a true-peak look-ahead limiter (`--true-peak`, default -1 dBTP) |
+
+Stages always run in this order: declip → dehum → high-pass → click repair → denoise → de-ess → breaths → cuts → leveler → normalize. Everything before the cuts keeps the file length, so marker times stay valid. Rejected markers are excluded here too. The report's `polish` section records what each stage did (hum frequency, clipped regions, noise floor before and after, loudness before and after).
+
+`--mp3` also writes `<name>.polished.mp3` (CBR, `--bitrate`, default 96 kbps) with ID3v2.3 `--title`, `--artist`, `--album`, `--year`, `--cover` (JPEG/PNG) and `--chapters`. A chapters file is either one `HH:MM:SS(.mmm) Title` per line, or Podlove Simple Chapters JSON. Chapter times refer to the final (polished, cut) audio.
+
+### Double-ender sync
+
+`sync <reference> <track...>` aligns each track to the reference, usually the call/backup recording that contains everyone. Each track becomes `<track>.synced.wav` at the reference's sample rate and length, so all files drop into a DAW at 0:00. `sync-report.json` lists the offset, drift and every measurement point.
+
+How it works:
+1. Envelope cross-correlation proposes up to 5 candidate offsets (±60 s).
+2. GCC-PHAT (80 Hz–5 kHz, at 16 kHz) checks each candidate, so repeated phrases or regular turn-taking can't lock onto a wrong match.
+3. Measurements every 30 s are fitted to a line with outlier rejection. This gives the start offset and the recorder clock drift (in ppm).
+4. The track is resampled onto the reference timeline with a Kaiser-windowed sinc interpolator.
+
+Tracks with a different sample rate are converted automatically. `--no-drift` estimates only the offset. A track that can't be matched with confidence is still rendered, but a warning is logged.
+
 ### Key CLI flags
 
-`--out-dir` · `--config` · `--clean` · `--cut <pauses,clicks,breaths>` · `--crossfade-ms` · `--labels` · `--export-markers <all|csv,edl,...>` · `--once` · `--poll-ms` · `--settle-ms` · `-r/--recursive` · `--force` · `--dry-run` · `--no-pauses/--no-clicks/--no-breaths` · `--log-level` · `--log-file`
+`--out-dir` · `--config` · `--clean` · `--cut <pauses,clicks,breaths>` · `--crossfade-ms` · `--pause-keep` · `--polish` · `--polish-all` · `--mp3` · `--labels` · `--export-markers <all|csv,edl,...>` · `--once` · `--poll-ms` · `--settle-ms` · `-r/--recursive` · `--force` · `--dry-run` · `--no-pauses/--no-clicks/--no-breaths` · `--log-level` · `--log-file`
 
 `--clean` attenuates breath and click regions in place (same length) by `clean.attenuation`, with `clean.ramp_ms` fades just outside each region. `--cut` removes flagged regions and crossfades joins (shorter file).
 
@@ -153,7 +201,7 @@ The project site lives in [`docs/`](docs/) and is ready to deploy via [`.github/
 | `src/cli/` | Headless batch CLI |
 | `docs/` | GitHub Pages site |
 | `tests/unit/` | Catch2 unit tests |
-| `presets/` | Example JSON detector presets |
+| `presets/` | Example JSON presets (`podcast.json` detection, `podcast-polish.json` full repair + mastering chain) |
 | `dist/` | Portable Windows build |
 | `ml/` | Future ML training / ONNX export |
 | `scripts/` | Synthetic fixtures, QA batch runner, release packaging |
