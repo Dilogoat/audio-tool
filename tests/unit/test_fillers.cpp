@@ -356,3 +356,13 @@ TEST_CASE("apply_cuts removes fillers and repeats only when selected", "[fillers
     CHECK(r2.removed_sec == Approx(0.75).margin(1e-3));
     CHECK(r2.edited_sec == Approx(3.25).margin(0.02));  // crossfades overlap joins
 }
+
+TEST_CASE("Fillers: raw whisper tokens with leading spaces still match", "[fillers]") {
+    const auto t = make({{" So", 0.0, 0.2}, {" the,", 0.2, 0.4}, {" um,", 0.5, 0.8}, {" the", 0.9, 1.0},
+                         {" thing", 1.0, 1.3}});
+    const auto hits = audio_core::find_fillers(t, FillerConfig{});
+    REQUIRE(hits.size() == 1);
+    CHECK(hits[0].type == MarkerType::Filler);
+    CHECK(hits[0].text == "um");
+    CHECK(audio_core::normalize_word("  Um,  ") == "um");
+}

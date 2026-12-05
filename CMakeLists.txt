@@ -74,6 +74,15 @@ target_link_libraries(audio_asr PUBLIC audio_core PRIVATE whisper)
 add_executable(audio_tool
     src/app/main.cpp
     src/app/App.cpp
+    src/app/ReviewView.cpp
+    src/app/PolishView.cpp
+    src/app/TranscriptView.cpp
+    src/app/SyncView.cpp
+    src/app/Theme.cpp
+    src/app/Icons.cpp
+    src/app/Resources.cpp
+    src/app/WavePeaks.cpp
+    src/app/Screenshot.cpp
 )
 
 find_package(glfw3 CONFIG REQUIRED)
@@ -81,6 +90,8 @@ find_package(imgui CONFIG REQUIRED)
 find_package(implot CONFIG REQUIRED)
 find_package(portaudio CONFIG REQUIRED)
 find_package(OpenGL REQUIRED)
+find_package(NanoSVG CONFIG REQUIRED)
+find_package(Stb REQUIRED)
 
 target_link_libraries(audio_tool PRIVATE
     audio_core
@@ -89,11 +100,27 @@ target_link_libraries(audio_tool PRIVATE
     implot::implot
     portaudio
     OpenGL::GL
+    NanoSVG::nanosvg
+    NanoSVG::nanosvgrast
 )
+target_include_directories(audio_tool PRIVATE ${Stb_INCLUDE_DIR})
 
+# UI strings use a few non-ASCII typographic characters (middle dot, arrows).
+if(MSVC)
+    target_compile_options(audio_tool PRIVATE /utf-8)
+endif()
+
+# roomtone branding: fonts (IBM Plex, OFL), stroke icons and the app icon are
+# compiled into the executable as Win32 resources (app.rc), so the portable
+# build needs no assets folder. Elsewhere they load from the source tree.
 if(WIN32)
     target_link_libraries(audio_tool PRIVATE opengl32)
-    target_sources(audio_tool PRIVATE src/common/utf8.manifest)
+    target_sources(audio_tool PRIVATE src/common/utf8.manifest src/app/app.rc)
+    set_source_files_properties(src/app/app.rc PROPERTIES
+        OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/app/resources/roomtone.ico")
+else()
+    target_compile_definitions(audio_tool PRIVATE
+        ROOMTONE_RESOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/src/app/resources")
 endif()
 
 # Headless CLI (no GUI dependencies)

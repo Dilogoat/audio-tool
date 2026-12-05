@@ -17,6 +17,8 @@
     "portaudio",
     "catch2",
     "nlohmann-json",
-    "whisper-cpp"
+    "whisper-cpp",
+    "nanosvg",
+    "stb"
   ]
 }

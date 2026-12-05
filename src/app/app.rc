@@ -1,0 +1,63 @@
+// roomtone desktop app resources: window/executable icon, bundled fonts and
+// UI icons. Paths are relative to this file.
+#include <winver.h>
+#include "resource_ids.h"
+
+// GLFW picks up an icon resource named GLFW_ICON for its window class, so the
+// title bar and taskbar use it as well as Explorer.
+GLFW_ICON ICON "resources/roomtone.ico"
+
+// IBM Plex (SIL Open Font License 1.1, see resources/fonts/OFL.txt).
+IDR_FONT_SANS RCDATA "resources/fonts/IBMPlexSans-Regular.ttf"
+IDR_FONT_SANS_SEMIBOLD RCDATA "resources/fonts/IBMPlexSans-SemiBold.ttf"
+IDR_FONT_SANS_CONDENSED_BOLD RCDATA "resources/fonts/IBMPlexSansCondensed-Bold.ttf"
+IDR_FONT_MONO RCDATA "resources/fonts/IBMPlexMono-Regular.ttf"
+
+IDR_SVG_DECLIP RCDATA "resources/icons/declip.svg"
+IDR_SVG_DEHUM RCDATA "resources/icons/dehum.svg"
+IDR_SVG_HIGH_PASS RCDATA "resources/icons/high-pass.svg"
+IDR_SVG_PLOSIVE RCDATA "resources/icons/plosive.svg"
+IDR_SVG_CLICK_REPAIR RCDATA "resources/icons/click-repair.svg"
+IDR_SVG_NOISE_REDUCTION RCDATA "resources/icons/noise-reduction.svg"
+IDR_SVG_DE_ESSER RCDATA "resources/icons/de-esser.svg"
+IDR_SVG_ROOM_TONE RCDATA "resources/icons/room-tone.svg"
+IDR_SVG_PAUSE_TRIM RCDATA "resources/icons/pause-trim.svg"
+IDR_SVG_LEVELER RCDATA "resources/icons/leveler.svg"
+IDR_SVG_LOUDNESS_METER RCDATA "resources/icons/loudness-meter.svg"
+IDR_SVG_TRUE_PEAK_LIMITER RCDATA "resources/icons/true-peak-limiter.svg"
+IDR_SVG_TRANSCRIPT RCDATA "resources/icons/transcript.svg"
+IDR_SVG_FILLER_WORDS RCDATA "resources/icons/filler-words.svg"
+IDR_SVG_CAPTIONS RCDATA "resources/icons/captions.svg"
+IDR_SVG_DOUBLE_ENDER_SYNC RCDATA "resources/icons/double-ender-sync.svg"
+IDR_SVG_MP3_CHAPTERS RCDATA "resources/icons/mp3-chapters.svg"
+IDR_SVG_RETAKE RCDATA "resources/icons/retake.svg"
+IDR_SVG_MULTITRACK RCDATA "resources/icons/multitrack.svg"
+IDR_SVG_APP_LOGO RCDATA "resources/roomtone.svg"
+IDR_SVG_APP_LOGO_SMALL RCDATA "resources/roomtone-small.svg"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION 0,3,0,0
+PRODUCTVERSION 0,3,0,0
+FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+FILEFLAGS 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "roomtone - podcast audio cleanup"
+            VALUE "FileVersion", "0.3.0"
+            VALUE "InternalName", "audio_tool"
+            VALUE "OriginalFilename", "audio_tool.exe"
+            VALUE "ProductName", "roomtone"
+            VALUE "ProductVersion", "0.3.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

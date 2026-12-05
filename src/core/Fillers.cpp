@@ -13,7 +13,8 @@ namespace {
 
 constexpr double kInf = std::numeric_limits<double>::infinity();
 
-bool is_ascii_punct(unsigned char c) { return c < 0x80 && !std::isalnum(c) && !std::isspace(c); }
+// Whitespace counts too: raw whisper tokens carry a leading space (" um,").
+bool is_ascii_punct(unsigned char c) { return c < 0x80 && !std::isalnum(c); }
 
 // Collapses runs of the same character: "ummm" -> "um", "hmm" -> "hm".
 std::string collapse_runs(const std::string& s) {
@@ -30,7 +31,7 @@ std::string collapse_runs(const std::string& s) {
 // next word (comma, sentence end, dash, ellipsis).
 bool has_break_after(const std::string& raw) {
     std::size_t i = raw.size();
-    while (i > 0 && (raw[i - 1] == '"' || raw[i - 1] == '\'' || raw[i - 1] == ')')) {
+    while (i > 0 && (std::isspace(static_cast<unsigned char>(raw[i - 1])) || raw[i - 1] == '"' || raw[i - 1] == '\'' || raw[i - 1] == ')')) {
         --i;
     }
     if (i == 0) {
@@ -47,7 +48,7 @@ bool has_break_after(const std::string& raw) {
 
 bool ends_sentence(const std::string& raw) {
     std::size_t i = raw.size();
-    while (i > 0 && (raw[i - 1] == '"' || raw[i - 1] == '\'' || raw[i - 1] == ')')) {
+    while (i > 0 && (std::isspace(static_cast<unsigned char>(raw[i - 1])) || raw[i - 1] == '"' || raw[i - 1] == '\'' || raw[i - 1] == ')')) {
         --i;
     }
     return i > 0 && (raw[i - 1] == '.' || raw[i - 1] == '?' || raw[i - 1] == '!');
