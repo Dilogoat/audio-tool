@@ -29,7 +29,9 @@ Copy-Item (Join-Path $root "presets") (Join-Path $dist "presets") -Recurse -Forc
 
 $requiredDlls = @(
     "FLAC.dll", "fftw3.dll", "glfw3.dll", "libmp3lame.DLL", "mpg123.dll", "ogg.dll",
-    "opus.dll", "portaudio.dll", "sndfile.dll", "vorbis.dll", "vorbisenc.dll"
+    "opus.dll", "portaudio.dll", "sndfile.dll", "vorbis.dll", "vorbisenc.dll",
+    # Speech-to-text (CLI --transcribe): whisper.cpp + ggml CPU backend
+    "whisper.dll", "ggml.dll", "ggml-base.dll", "ggml-cpu.dll"
 )
 $binDir = Join-Path $build "vcpkg_installed\x64-windows\bin"
 foreach ($dll in $requiredDlls) {

@@ -13,6 +13,9 @@ struct EditConfig {
     bool cut_pauses = true;
     bool cut_clicks = false;
     bool cut_breaths = false;
+    // Transcript-based disfluency markers (Fillers.hpp).
+    bool cut_fillers = false;
+    bool cut_repeats = false;
     double crossfade_ms = 5.0;
     // For pauses, optionally keep a short gap instead of removing entirely.
     double pause_keep_sec = 0.0;

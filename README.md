@@ -19,6 +19,8 @@ Native C++ desktop application and CLI for detecting non-speech artifacts in lon
 | **Metering** | Integrated LUFS, loudness range, sample + true peak, and clipping in every report |
 | **Publishing** | MP3 with ID3v2.3 tags, cover art and chapters (CHAP/CTOC) from a text or Podlove JSON file |
 | **Double-ender sync** | Aligns separately recorded tracks to the call recording: GCC-PHAT offset + clock-drift correction, rendered onto the reference timeline |
+| **Transcript** | Local speech-to-text (whisper.cpp, no cloud): word-timed transcript JSON, SRT + WebVTT captions, plain text |
+| **Disfluencies** | Filler words (um, uh, hmm, "you know", optional discourse "like") and repeated words / stutters as reviewable markers; cut them like pauses |
 | **Export** | JSON markers, pro-editor sidecars (CSV, EDL, FCP XML, Reaper, Audition, Audacity), cleaned/edited WAV |
 | **Batch** | Headless CLI with presets, logging, JSON reports, recursive folders |
 | **Safety** | Source files are never modified — all outputs go to a separate folder |
@@ -88,6 +90,12 @@ audio_tool_cli analyze "D:\recordings\episode.wav" --polish-all --breaths room_t
 audio_tool_cli analyze "D:\recordings\episode.wav" --config presets\podcast-polish.json --polish `
   --cut pauses --pause-keep 0.4 --mp3 --title "Ep 12" --artist "My Show" --cover art.jpg --chapters ep12.txt
 
+# Transcribe (captions + transcript) and mark filler words / repeats for review
+audio_tool_cli analyze "D:\recordings\episode.wav" --transcribe --model C:\models\ggml-base.en.bin --fillers
+
+# Remove the fillers and stutters as well as long pauses (reuses the transcript from the run above)
+audio_tool_cli analyze "D:\recordings\episode.wav" --fillers --cut pauses,fillers,repeats --pause-keep 0.4
+
 # Line up each guest's local recording with the call recording (offset + clock drift)
 audio_tool_cli sync "D:\recordings\call.wav" "D:\recordings\guest1.wav" "D:\recordings\guest2.wav" --out-dir "D:\aligned"
 
@@ -117,6 +125,9 @@ For input `<name>.<ext>` (written to the output folder, never over the source):
 | `<name>.markers.fcpxml` | `--export-markers` (includes `fcpxml`) |
 | `<name>.reaper-markers.csv` | `--export-markers` (includes `reaper`) |
 | `<name>.audition-markers.csv` | `--export-markers` (includes `audition`) |
+| `<name>.transcript.json` | `--transcribe`; segments with word timings + confidence (reused by later runs unless `--force`) |
+| `<name>.srt` / `<name>.vtt` | `--transcribe`; captions, ≤ 42 chars × 2 lines, ≤ 7 s per cue, split on word timings |
+| `<name>.transcript.txt` | `--transcribe`; plain text, one segment per line |
 | `batch-summary.json` | Batch mode |
 | `watch-state.json` | Watch mode dedupe/resume state |
 
@@ -140,6 +151,27 @@ Stages always run in this order: declip → dehum → high-pass → click repair
 
 `--mp3` also writes `<name>.polished.mp3` (CBR, `--bitrate`, default 96 kbps) with ID3v2.3 `--title`, `--artist`, `--album`, `--year`, `--cover` (JPEG/PNG) and `--chapters`. A chapters file is either one `HH:MM:SS(.mmm) Title` per line, or Podlove Simple Chapters JSON. Chapter times refer to the final (polished, cut) audio.
 
+### Transcript, captions and filler words
+
+`--transcribe --model <file>` runs [whisper.cpp](https://github.com/ggml-org/whisper.cpp) in-process (CPU, no network). Models are **not** bundled — download a ggml model once from [huggingface.co/ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp/tree/main):
+
+| Model | Size | Notes |
+|-------|------|-------|
+| `ggml-base.en.bin` | 148 MB | Recommended English default; filler boundaries within ~20 ms in tests |
+| `ggml-tiny.en.bin` | 78 MB | Fastest; word times can lag by ~0.3 s, so review cuts |
+| `ggml-small.bin` / `ggml-medium.bin` | 488 MB / 1.5 GB | Multilingual (`--language de`, `--language auto`), more accurate |
+
+Set `AUDIO_TOOL_WHISPER_MODEL` to skip `--model`. Audio is resampled to 16 kHz internally; word start times come from whisper's DTW alignment (`--no-dtw` falls back to token timestamps).
+
+Whisper normally writes a "clean" transcript and drops disfluencies. The decoder is primed with a verbatim prompt containing "um", "uh" and a stutter on every 30 s window, which keeps them; override with `--asr-prompt "<text>"` (`--asr-prompt ""` for whisper's clean style).
+
+`--fillers` adds markers from the transcript (it needs `--transcribe` or an existing `<name>.transcript.json`):
+
+- **`filler`** — um, uh, er, erm, ah, hmm, mm and variants (`Umm,` `UHH...`), the phrases *you know*, *I mean*, *sort of*, *kind of* when not grammatically bound ("what kind of car" and "do you know" are skipped), and with `--fillers-like` a conservative discourse *like* (set off by commas/pauses or repeated; never "I like", "looks like").
+- **`repeat`** — repeated words and stutters ("I I think", "the the", "I think I think"); the last copy is kept. Emphasis doubles ("very very", "no no") are ignored.
+
+Marker edges are padded into the neighbouring silence (keeping at least half of each gap) and moved to quiet points, walking past the end of a drawn-out "ummm", so cuts are clean. Filler markers flow through the normal review workflow: session accept/reject, every marker export (labelled e.g. `filler_3: um`, purple in Resolve), `--cut fillers,repeats`, and the polished render. The report gets a `transcript` section: word count, words per minute, filler and repeat counts, fillers per minute and a per-word breakdown.
+
 ### Double-ender sync
 
 `sync <reference> <track...>` aligns each track to the reference, usually the call/backup recording that contains everyone. Each track becomes `<track>.synced.wav` at the reference's sample rate and length, so all files drop into a DAW at 0:00. `sync-report.json` lists the offset, drift and every measurement point.
@@ -154,7 +186,7 @@ Tracks with a different sample rate are converted automatically. `--no-drift` es
 
 ### Key CLI flags
 
-`--out-dir` · `--config` · `--clean` · `--cut <pauses,clicks,breaths>` · `--crossfade-ms` · `--pause-keep` · `--polish` · `--polish-all` · `--mp3` · `--labels` · `--export-markers <all|csv,edl,...>` · `--once` · `--poll-ms` · `--settle-ms` · `-r/--recursive` · `--force` · `--dry-run` · `--no-pauses/--no-clicks/--no-breaths` · `--log-level` · `--log-file`
+`--out-dir` · `--config` · `--clean` · `--cut <pauses,clicks,breaths,fillers,repeats>` · `--transcribe` · `--model` · `--language` · `--fillers` · `--fillers-like` · `--crossfade-ms` · `--pause-keep` · `--polish` · `--polish-all` · `--mp3` · `--labels` · `--export-markers <all|csv,edl,...>` · `--once` · `--poll-ms` · `--settle-ms` · `-r/--recursive` · `--force` · `--dry-run` · `--no-pauses/--no-clicks/--no-breaths` · `--log-level` · `--log-file`
 
 `--clean` attenuates breath and click regions in place (same length) by `clean.attenuation`, with `clean.ramp_ms` fades just outside each region. `--cut` removes flagged regions and crossfades joins (shorter file).
 
@@ -208,4 +240,4 @@ The project site lives in [`docs/`](docs/) and is ready to deploy via [`.github/
 
 ## License note
 
-FFTW3 is GPL. libsndfile is LGPL. MP3 encode/decode pulls in LAME (LGPL). Suitable for private development; evaluate license implications before commercial distribution.
+FFTW3 is GPL. libsndfile is LGPL. MP3 encode/decode pulls in LAME (LGPL). whisper.cpp and ggml are MIT (shipped as `whisper.dll`, `ggml*.dll`). Whisper model weights are not included — they are downloaded separately by the user (OpenAI Whisper weights, MIT). Suitable for private development; evaluate license implications before commercial distribution.

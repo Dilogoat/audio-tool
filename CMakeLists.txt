@@ -39,6 +39,9 @@ add_library(audio_core STATIC
     src/core/PodcastExport.cpp
     src/core/Polish.cpp
     src/core/Sync.cpp
+    src/core/Resampler.cpp
+    src/core/Transcript.cpp
+    src/core/Fillers.cpp
 )
 
 target_include_directories(audio_core PUBLIC
@@ -56,6 +59,16 @@ target_link_libraries(audio_core PUBLIC
     Eigen3::Eigen
     nlohmann_json::nlohmann_json
 )
+
+# Speech-to-text (whisper.cpp). Kept out of audio_core so the GUI and anything
+# else linking the core do not pull in whisper/ggml; the CLI and tests link it.
+find_package(whisper CONFIG REQUIRED)
+
+add_library(audio_asr STATIC
+    src/asr/Transcriber.cpp
+)
+
+target_link_libraries(audio_asr PUBLIC audio_core PRIVATE whisper)
 
 # Desktop application
 add_executable(audio_tool
@@ -90,6 +103,7 @@ add_executable(audio_tool_cli
 
 target_link_libraries(audio_tool_cli PRIVATE
     audio_core
+    audio_asr
     nlohmann_json::nlohmann_json
 )
 
@@ -127,6 +141,10 @@ add_executable(audio_tests
     tests/unit/test_podcast_export.cpp
     tests/unit/test_polish.cpp
     tests/unit/test_sync.cpp
+    tests/unit/test_resampler.cpp
+    tests/unit/test_transcript.cpp
+    tests/unit/test_fillers.cpp
+    tests/unit/test_transcriber.cpp
 )
 
 target_compile_definitions(audio_tests PRIVATE TEST_FIXTURES_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures")
@@ -137,6 +155,7 @@ target_include_directories(audio_tests PRIVATE
 
 target_link_libraries(audio_tests PRIVATE
     audio_core
+    audio_asr
     Catch2::Catch2WithMain
 )
 

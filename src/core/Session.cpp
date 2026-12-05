@@ -30,12 +30,16 @@ std::string utc_now_iso8601() {
 }
 
 nlohmann::json marker_to_json(const Marker& marker) {
-    return {
+    nlohmann::json item{
         {"type", marker_type_to_string(marker.type)},
         {"start_sec", marker.start_sec},
         {"end_sec", marker.end_sec},
         {"score", marker.score},
     };
+    if (!marker.label.empty()) {
+        item["label"] = marker.label;
+    }
+    return item;
 }
 
 Marker marker_from_json(const nlohmann::json& item) {
@@ -44,14 +48,14 @@ Marker marker_from_json(const nlohmann::json& item) {
     // marker_type_from_string silently maps anything unknown to Speech, which
     // would corrupt a marker list on a typo or a forward-compatible type name.
     // Reject unknown strings explicitly instead.
-    if (type_str != "pause" && type_str != "click" && type_str != "breath" &&
-        type_str != "speech") {
+    if (!is_known_marker_type(type_str)) {
         throw std::runtime_error("Unknown marker type in session: " + type_str);
     }
     marker.type = marker_type_from_string(type_str);
     marker.start_sec = item.at("start_sec").get<double>();
     marker.end_sec = item.at("end_sec").get<double>();
     marker.score = item.value("score", 0.0);
+    marker.label = item.value("label", "");
     return marker;
 }
 
@@ -121,7 +125,7 @@ void save_session_json(const std::string& path, const Session& session) {
         if (!out) {
             throw std::runtime_error("Failed to write session JSON");
         }
-        out << root.dump(2);
+        out << root.dump(2, ' ', false, nlohmann::json::error_handler_t::replace);
         out.flush();
         if (!out) {
             throw std::runtime_error("Failed while writing session JSON");

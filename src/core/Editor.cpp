@@ -20,9 +20,14 @@ bool type_selected(MarkerType type, const EditConfig& cfg) {
             return cfg.cut_clicks;
         case MarkerType::Breath:
             return cfg.cut_breaths;
-        default:
+        case MarkerType::Filler:
+            return cfg.cut_fillers;
+        case MarkerType::Repeat:
+            return cfg.cut_repeats;
+        case MarkerType::Speech:
             return false;
     }
+    return false;
 }
 
 }  // namespace

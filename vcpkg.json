@@ -16,6 +16,7 @@
     "implot",
     "portaudio",
     "catch2",
-    "nlohmann-json"
+    "nlohmann-json",
+    "whisper-cpp"
   ]
 }

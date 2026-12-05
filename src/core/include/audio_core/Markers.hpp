@@ -9,7 +9,10 @@ enum class MarkerType {
     Pause,
     Click,
     Breath,
-    Speech
+    Speech,
+    // Speech disfluencies found in a transcript (see Fillers.hpp).
+    Filler,  // um / uh / hmm ..., optional phrases ("you know") and discourse "like"
+    Repeat,  // repeated word / stutter ("I I think", "the the")
 };
 
 struct Marker {
@@ -17,10 +20,15 @@ struct Marker {
     double start_sec = 0.0;
     double end_sec = 0.0;
     double score = 0.0;
+    // Optional detail shown in exports and the review list, e.g. the filler
+    // word ("um") for transcript-based markers. Empty for acoustic detectors.
+    std::string label;
 };
 
 std::string marker_type_to_string(MarkerType type);
+// Unknown names map to Speech; use is_known_marker_type to validate input.
 MarkerType marker_type_from_string(const std::string& name);
+bool is_known_marker_type(const std::string& name);
 
 class Markers {
 public:

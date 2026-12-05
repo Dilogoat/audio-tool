@@ -1,5 +1,6 @@
 #include "audio_core/AudioFile.hpp"
 #include "audio_core/Editor.hpp"
+#include "audio_core/Fillers.hpp"
 #include "audio_core/Formats.hpp"
 #include "audio_core/Logger.hpp"
 #include "audio_core/MarkerExports.hpp"
@@ -9,6 +10,8 @@
 #include "audio_core/Session.hpp"
 #include "audio_core/SpectralCleaner.hpp"
 #include "audio_core/Sync.hpp"
+#include "audio_core/Transcriber.hpp"
+#include "audio_core/Transcript.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -16,11 +19,13 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <optional>
 #include <thread>
 #include <string>
 #include <vector>
@@ -63,10 +68,21 @@ struct Options {
     bool cut_pauses = false;
     bool cut_clicks = false;
     bool cut_breaths = false;
+    bool cut_fillers = false;
+    bool cut_repeats = false;
     double crossfade_ms = 5.0;
     double pause_keep_sec = 0.0;
     bool no_drift = false;  // sync: offset only
     bool labels = false;
+
+    // Speech-to-text and disfluency markers.
+    bool transcribe = false;
+    std::string model_path;  // default: $AUDIO_TOOL_WHISPER_MODEL
+    std::string language = "en";
+    bool fillers = false;
+    bool fillers_like = false;
+    bool no_dtw = false;
+    std::optional<std::string> asr_prompt;  // unset = TranscribeConfig default
 
     // Polished render (repair + mastering chain). Stage flags switch stages on
     // over whatever the preset's "polish" block enables.
@@ -116,12 +132,27 @@ void print_usage() {
         "  --clean               Also render a cleaned WAV (attenuates artifacts)\n"
         "  --markers-only        Only write markers + report (default)\n"
         "  --cut <types>         Physically remove regions, re-stitch, write edited WAV.\n"
-        "                        Comma list of: pauses,clicks,breaths (e.g. --cut pauses,breaths)\n"
+        "                        Comma list of: pauses,clicks,breaths,fillers,repeats\n"
+        "                        (e.g. --cut pauses,breaths; fillers/repeats imply --fillers)\n"
         "  --crossfade-ms <ms>   Crossfade length at cut joins (default: 5)\n"
         "  --pause-keep <sec>    With --cut pauses: shorten pauses to this length instead of\n"
         "                        removing them (e.g. 0.4)\n"
         "  --labels              Write an Audacity label track (.labels.txt)\n"
         "  --export-markers <list>  Export marker sidecars: all | csv,edl,fcpxml,reaper,audition,audacity\n"
+        "\nTRANSCRIPT (speech-to-text with whisper.cpp, runs locally):\n"
+        "  --transcribe          Transcribe; writes <name>.transcript.json/.txt, .srt and .vtt.\n"
+        "                        An existing <name>.transcript.json is reused unless --force.\n"
+        "  --model <file>        ggml whisper model (default: $AUDIO_TOOL_WHISPER_MODEL)\n"
+        "  --language <code>     Spoken language: en (default), de, fr, ... or auto\n"
+        "  --fillers             Add filler (um, uh, \"you know\") and repeated-word markers from the\n"
+        "                        transcript to the markers/session/exports (needs --transcribe or an\n"
+        "                        existing <name>.transcript.json)\n"
+        "  --fillers-like        Also flag discourse \"like\" (conservative; implies --fillers)\n"
+        "  --asr-prompt <text>   Decoder prompt (default primes whisper to keep um/uh; \"\" = none)\n"
+        "  --no-dtw              Use whisper's token timestamps instead of DTW word alignment\n"
+        "  MODELS: download a ggml model once, e.g. ggml-base.en.bin (148 MB, good English\n"
+        "  default) or ggml-tiny.en.bin (78 MB, fastest) from\n"
+        "  https://huggingface.co/ggerganov/whisper.cpp/tree/main ; multilingual: ggml-small.bin.\n"
         "\nPOLISH (repair + mastering render -> <name>.polished.wav):\n"
         "  --polish              Render with the stages enabled in the preset's \"polish\" block\n"
         "  --polish-all          Recommended chain: declip, dehum, highpass, repair-clicks,\n"
@@ -164,6 +195,9 @@ void print_usage() {
         "  <name>.cleaned.wav    Cleaned audio (only with --clean)\n"
         "  <name>.edited.wav     Cut + re-stitched audio (only with --cut)\n"
         "  <name>.labels.txt     Audacity labels (only with --labels)\n"
+        "  <name>.transcript.json  Word-timed transcript (only with --transcribe)\n"
+        "  <name>.srt / .vtt     Captions (only with --transcribe)\n"
+        "  <name>.transcript.txt  Plain-text transcript (only with --transcribe)\n"
         "  <name>.polished.wav   Repaired/mastered render (only with --polish or stage flags)\n"
         "  <name>.polished.mp3   Tagged MP3 (only with --mp3)\n"
         "  <name>.markers.csv    Universal spreadsheet export\n"
@@ -174,6 +208,28 @@ void print_usage() {
         "  <name>.audiotool.json Session file for GUI review mode\n"
         "  batch-summary.json    Whole-run summary (batch)\n\n"
         "EXIT CODES: 0 ok, 1 partial failure, 2 bad args, 3 fatal\n";
+}
+
+std::string lowercase(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+}
+
+std::string env_or_empty(const char* name) {
+#ifdef _MSC_VER
+    char* value = nullptr;
+    std::size_t len = 0;
+    if (_dupenv_s(&value, &len, name) != 0 || value == nullptr) {
+        return {};
+    }
+    std::string out(value);
+    std::free(value);
+    return out;
+#else
+    const char* value = std::getenv(name);
+    return value ? std::string(value) : std::string();
+#endif
 }
 
 bool is_audio_file(const fs::path& p) {
@@ -264,8 +320,10 @@ bool parse_args(int argc, char** argv, Options& opt, std::string& error) {
                 if (token == "pauses" || token == "pause") opt.cut_pauses = true;
                 else if (token == "clicks" || token == "click") opt.cut_clicks = true;
                 else if (token == "breaths" || token == "breath") opt.cut_breaths = true;
+                else if (token == "fillers" || token == "filler") opt.cut_fillers = opt.fillers = true;
+                else if (token == "repeats" || token == "repeat") opt.cut_repeats = opt.fillers = true;
                 else if (!token.empty()) {
-                    error = "unknown --cut type: " + token + " (use pauses,clicks,breaths)";
+                    error = "unknown --cut type: " + token + " (use pauses,clicks,breaths,fillers,repeats)";
                     return false;
                 }
                 if (comma == std::string::npos) break;
@@ -328,6 +386,20 @@ bool parse_args(int argc, char** argv, Options& opt, std::string& error) {
             opt.chapters_path = need_value("--chapters");
         } else if (a == "--labels") {
             opt.labels = true;
+        } else if (a == "--transcribe") {
+            opt.transcribe = true;
+        } else if (a == "--model") {
+            opt.model_path = need_value("--model");
+        } else if (a == "--language") {
+            opt.language = lowercase(need_value("--language"));
+        } else if (a == "--fillers") {
+            opt.fillers = true;
+        } else if (a == "--asr-prompt") {
+            opt.asr_prompt = need_value("--asr-prompt");
+        } else if (a == "--no-dtw") {
+            opt.no_dtw = true;
+        } else if (a == "--fillers-like") {
+            opt.fillers = opt.fillers_like = true;
         } else if (a == "--export-markers") {
             const std::string formats = need_value("--export-markers");
             if (formats == "all" || formats == "*") {
@@ -368,6 +440,22 @@ bool parse_args(int argc, char** argv, Options& opt, std::string& error) {
             opt.inputs.push_back(a);
         }
         if (!error.empty()) {
+            return false;
+        }
+    }
+
+    if (opt.transcribe) {
+        if (opt.model_path.empty()) {
+            opt.model_path = env_or_empty("AUDIO_TOOL_WHISPER_MODEL");
+        }
+        if (opt.model_path.empty()) {
+            error = "--transcribe needs --model <ggml model file> (or AUDIO_TOOL_WHISPER_MODEL); "
+                    "download e.g. ggml-base.en.bin from https://huggingface.co/ggerganov/whisper.cpp";
+            return false;
+        }
+        std::error_code ec;
+        if (!fs::is_regular_file(fs::u8path(opt.model_path), ec)) {
+            error = "whisper model not found: " + opt.model_path;
             return false;
         }
     }
@@ -419,12 +507,6 @@ struct Job {
     std::string stem;
 };
 
-std::string lowercase(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return s;
-}
-
 bool ends_with(const std::string& s, const std::string& suffix) {
     return s.size() >= suffix.size() && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
@@ -472,10 +554,14 @@ FileOutcome process_file(const Job& job, const audio_core::Pipeline& pipeline, c
         const fs::path labels_path = out_dir / (stem + ".labels.txt");
         const fs::path polished_path = out_dir / (stem + ".polished.wav");
         const fs::path mp3_path = out_dir / (stem + ".polished.mp3");
+        const fs::path transcript_path = out_dir / (stem + ".transcript.json");
+        const fs::path srt_path = out_dir / (stem + ".srt");
+        const fs::path vtt_path = out_dir / (stem + ".vtt");
+        const fs::path txt_path = out_dir / (stem + ".transcript.txt");
 
         // Safety: never write any output onto the source file.
         for (const fs::path& outp : {markers_path, report_path, session_path, cleaned_path, edited_path, labels_path,
-                                     polished_path, mp3_path}) {
+                                     polished_path, mp3_path, transcript_path, srt_path, vtt_path, txt_path}) {
             if (fs::weakly_canonical(outp) == in_canon) {
                 outcome.error = "refusing to overwrite source file";
                 log.error(input.filename().string() + ": " + outcome.error);
@@ -494,7 +580,9 @@ FileOutcome process_file(const Job& job, const audio_core::Pipeline& pipeline, c
                 (opt.cut && !fs::exists(edited_path)) ||
                 (opt.labels && !fs::exists(labels_path)) ||
                 (opt.polish && !fs::exists(polished_path)) ||
-                (opt.mp3 && !fs::exists(mp3_path));
+                (opt.mp3 && !fs::exists(mp3_path)) ||
+                (opt.transcribe && (!fs::exists(transcript_path) || !fs::exists(srt_path) ||
+                                    !fs::exists(vtt_path) || !fs::exists(txt_path)));
             if (!any_missing) {
                 outcome.skipped = true;
                 log.warn(input.filename().string() + ": outputs exist, skipping (use --force)");
@@ -504,7 +592,7 @@ FileOutcome process_file(const Job& job, const audio_core::Pipeline& pipeline, c
 
         const auto t0 = std::chrono::steady_clock::now();
         const audio_core::AudioData audio = audio_core::AudioFile::load(input.string());
-        const auto result = pipeline.analyze(audio, opt.clean);
+        auto result = pipeline.analyze(audio, opt.clean);
         const auto t1 = std::chrono::steady_clock::now();
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
 
@@ -527,6 +615,94 @@ FileOutcome process_file(const Job& job, const audio_core::Pipeline& pipeline, c
         }
 
         fs::create_directories(out_dir);
+
+        // Transcript: reuse <stem>.transcript.json when present (transcription
+        // is the slow step) unless --force, else run whisper if --transcribe.
+        std::optional<audio_core::Transcript> transcript;
+        bool fresh_transcript = false;
+        if (opt.transcribe || opt.fillers) {
+            if (fs::exists(transcript_path) && !(opt.transcribe && opt.force)) {
+                transcript = audio_core::load_transcript_json(transcript_path.string());
+                log.info(input.filename().string() + ": using existing " + transcript_path.filename().string());
+            } else if (opt.transcribe) {
+                audio_core::TranscribeConfig tcfg;
+                tcfg.model_path = opt.model_path;
+                tcfg.language = opt.language;
+                tcfg.dtw_timestamps = !opt.no_dtw;
+                if (opt.asr_prompt) {
+                    tcfg.initial_prompt = *opt.asr_prompt;
+                }
+                const auto t2 = std::chrono::steady_clock::now();
+                int last_decile = -1;
+                const std::string name = input.filename().string();
+                transcript = audio_core::transcribe(audio.samples, audio.sample_rate, tcfg, [&](float p) {
+                    const int decile = static_cast<int>(p * 10.0f);
+                    if (decile != last_decile && decile < 10) {
+                        last_decile = decile;
+                        log.info(name + ": transcribing " + std::to_string(decile * 10) + "%");
+                    }
+                });
+                fresh_transcript = true;
+                const auto tms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                     std::chrono::steady_clock::now() - t2).count();
+                log.info(name + ": transcribed " + std::to_string(audio_core::word_count(*transcript)) +
+                         " words [" + transcript->language + "] (" + std::to_string(tms) + " ms, " +
+                         fs::path(opt.model_path).filename().string() + ")");
+            } else {
+                throw std::runtime_error("--fillers needs a transcript: add --transcribe --model <file> (no " +
+                                         transcript_path.filename().string() + " found)");
+            }
+        }
+
+        nlohmann::json transcript_report;
+        if (transcript) {
+            if (fresh_transcript) {
+                audio_core::save_transcript_json(transcript_path.string(), *transcript);
+                log.debug("wrote " + transcript_path.string());
+            }
+            if (opt.transcribe) {
+                audio_core::save_srt(srt_path.string(), *transcript);
+                audio_core::save_vtt(vtt_path.string(), *transcript);
+                audio_core::save_plain_text(txt_path.string(), *transcript);
+                log.debug("wrote captions + text for " + stem);
+            }
+            const double minutes = result.duration_sec / 60.0;
+            transcript_report = {
+                {"language", transcript->language},
+                {"segments", transcript->segments.size()},
+                {"word_count", audio_core::word_count(*transcript)},
+                {"words_per_minute", minutes > 0.0 ? audio_core::word_count(*transcript) / minutes : 0.0},
+            };
+            if (fresh_transcript) {
+                transcript_report["model"] = fs::path(opt.model_path).filename().string();
+            }
+        }
+
+        if (opt.fillers && transcript) {
+            audio_core::FillerConfig fcfg;
+            fcfg.detect_like = opt.fillers_like;
+            const auto disfluencies =
+                audio_core::detect_fillers(*transcript, audio.samples, audio.sample_rate, fcfg);
+            result.markers.merge(disfluencies);
+            result.markers.sort_by_time();
+            audio_core::update_marker_counts(result);
+            outcome.total_markers = static_cast<int>(result.markers.all().size());
+
+            const double minutes = result.duration_sec / 60.0;
+            transcript_report["filler_count"] = result.filler_count;
+            transcript_report["repeat_count"] = result.repeat_count;
+            transcript_report["fillers_per_minute"] = minutes > 0.0 ? result.filler_count / minutes : 0.0;
+            transcript_report["repeats_per_minute"] = minutes > 0.0 ? result.repeat_count / minutes : 0.0;
+            std::map<std::string, int> by_word;
+            for (const auto& m : disfluencies) {
+                if (m.type == audio_core::MarkerType::Filler) {
+                    ++by_word[m.label];
+                }
+            }
+            transcript_report["fillers_by_word"] = by_word;
+            log.info(input.filename().string() + ": " + std::to_string(result.filler_count) + " fillers, " +
+                     std::to_string(result.repeat_count) + " repeats");
+        }
 
         // Build the session, carrying over any human accept/reject decisions
         // from a prior run so re-processing honors them in every export.
@@ -567,6 +743,8 @@ FileOutcome process_file(const Job& job, const audio_core::Pipeline& pipeline, c
         edit.cut_pauses = opt.cut_pauses;
         edit.cut_clicks = opt.cut_clicks;
         edit.cut_breaths = opt.cut_breaths;
+        edit.cut_fillers = opt.cut_fillers;
+        edit.cut_repeats = opt.cut_repeats;
         edit.crossfade_ms = opt.crossfade_ms;
         edit.pause_keep_sec = opt.pause_keep_sec;
 
@@ -613,7 +791,8 @@ FileOutcome process_file(const Job& job, const audio_core::Pipeline& pipeline, c
         audio_core::Markers review_json;
         review_json.merge(review_markers);
         review_json.save_json(markers_path.string());
-        audio_core::save_report_json(report_path.string(), input.string(), result, polish_report);
+        audio_core::save_report_json(report_path.string(), input.string(), result, polish_report,
+                                     transcript_report);
         audio_core::save_session_json(session_path.string(), session);
         log.debug("wrote " + markers_path.string());
         log.debug("wrote " + report_path.string());

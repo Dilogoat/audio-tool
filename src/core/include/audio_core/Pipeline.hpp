@@ -48,6 +48,9 @@ struct PipelineResult {
     int pause_count = 0;
     int click_count = 0;
     int breath_count = 0;
+    // Transcript-based markers (merged in by the caller, see Fillers.hpp).
+    int filler_count = 0;
+    int repeat_count = 0;
     double peak_score = 0.0;
 
     // Source measurements (always computed; cheap single passes).
@@ -73,10 +76,16 @@ private:
     PipelineConfig config_;
 };
 
+// Recomputes the per-type counts from result.markers (call after merging in
+// markers from another source, e.g. transcript fillers).
+void update_marker_counts(PipelineResult& result);
+
 // Writes a machine-readable per-file report (input metadata + marker summary).
-// `polish` (optional) is the PolishReport JSON of a polished render.
+// `polish` (optional) is the PolishReport JSON of a polished render;
+// `transcript` (optional) is a transcript summary (word/filler counts).
 void save_report_json(const std::string& path, const std::string& input_path,
                       const PipelineResult& result,
-                      const nlohmann::json& polish = nlohmann::json());
+                      const nlohmann::json& polish = nlohmann::json(),
+                      const nlohmann::json& transcript = nlohmann::json());
 
 }  // namespace audio_core
