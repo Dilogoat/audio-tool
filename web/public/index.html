@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>roomtone studio</title>
+<meta name="robots" content="noindex">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0A0D0F">
+<link rel="icon" href="/app/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/app/app.css">
+<script type="module" src="/app/app.js"></script>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/app/" aria-label="roomtone studio">
+    <img src="/app/favicon.svg" width="28" height="28" alt="">
+    <span class="wordmark" aria-hidden="true">room<span>_</span>tone</span>
+  </a>
+  <div class="who" id="who" hidden>
+    <span id="email"></span>
+    <button class="btn quiet" id="logout" type="button">Sign out</button>
+  </div>
+</header>
+
+<main id="signin" class="signin" hidden>
+  <h1>Clean up a recording</h1>
+  <p>Upload an episode, choose the repairs, compare before and after, and download the finished file. This studio is open to invited people only.</p>
+  <p class="notice" id="signin-message" role="alert" hidden></p>
+  <a class="btn primary" href="/auth/google/login">Sign in with Google</a>
+</main>
+
+<main id="studio" hidden>
+  <form id="form" class="panel setup" novalidate>
+    <h1 id="form-title">New polish</h1>
+    <label class="drop" id="drop">
+      <input type="file" id="file">
+      <strong id="file-name">Choose a recording</strong>
+      <span id="file-hint">or drop one here</span>
+    </label>
+    <div class="reuse" id="reuse" hidden>
+      <p id="reuse-text"></p>
+      <button class="btn quiet" type="button" id="reuse-cancel">Use a new file instead</button>
+    </div>
+
+    <fieldset>
+      <legend>Repair</legend>
+      <label class="check"><input type="checkbox" name="declip" checked> Rebuild clipped peaks</label>
+      <label class="check"><input type="checkbox" name="dehum" checked> Remove mains hum</label>
+      <label class="check"><input type="checkbox" name="highpass" checked> Cut rumble and plosives</label>
+      <label class="check"><input type="checkbox" name="repairClicks" checked> Repair clicks</label>
+      <label class="check"><input type="checkbox" name="deess" checked> Soften harsh S sounds</label>
+    </fieldset>
+    <div class="fields">
+      <label>Reduce noise
+        <select name="denoiseDb">
+          <option value="0">Leave it</option>
+          <option value="6">A little (6 dB)</option>
+          <option value="12" selected>Some (12 dB)</option>
+          <option value="18">A lot (18 dB)</option>
+        </select>
+      </label>
+      <label>Breaths
+        <select name="breaths">
+          <option value="keep" selected>Keep</option>
+          <option value="attenuate">Turn down</option>
+          <option value="room_tone">Use room tone</option>
+        </select>
+      </label>
+    </div>
+    <fieldset>
+      <legend>Finish</legend>
+      <label class="check"><input type="checkbox" name="level" checked> Even out quiet and loud speakers</label>
+      <label class="check"><input type="checkbox" name="mono"> Mix down to mono</label>
+    </fieldset>
+    <div class="fields">
+      <label>Loudness (LUFS)
+        <select name="lufs">
+          <option value="">Leave it</option>
+          <option value="-14">−14</option>
+          <option value="-16" selected>−16, podcast</option>
+          <option value="-18">−18</option>
+          <option value="-19">−19, mono</option>
+          <option value="-23">−23, broadcast</option>
+        </select>
+      </label>
+      <label>MP3 quality
+        <select name="bitrate">
+          <option value="64">64 kbps</option>
+          <option value="96">96 kbps</option>
+          <option value="128" selected>128 kbps</option>
+          <option value="160">160 kbps</option>
+          <option value="192">192 kbps</option>
+        </select>
+      </label>
+      <label>Episode title <input type="text" name="title" maxlength="200" placeholder="File name"></label>
+      <label>Show <input type="text" name="artist" maxlength="200" placeholder="Optional"></label>
+    </div>
+
+    <p class="notice" id="form-error" role="alert" hidden></p>
+    <div class="send">
+      <button class="btn primary" id="submit" type="submit">Polish</button>
+      <div id="progress" class="progress" hidden>
+        <progress max="1" value="0" id="bar" aria-label="Upload"></progress>
+        <span id="progress-text"></span>
+        <button class="btn quiet" type="button" id="abort">Cancel</button>
+      </div>
+    </div>
+  </form>
+
+  <section class="results" aria-labelledby="results-title">
+    <h2 id="results-title">Your files</h2>
+    <p class="notice" id="list-error" role="alert" hidden></p>
+    <p id="empty" class="empty">Finished files appear here, ready to compare and download.</p>
+    <div id="jobs"></div>
+  </section>
+</main>
+
+<noscript><p class="signin">This page needs JavaScript.</p></noscript>
+</body>
+</html>

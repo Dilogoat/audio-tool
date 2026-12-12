@@ -10,6 +10,8 @@ roomtone is a native C++ desktop application and CLI for Windows that detects no
 
 **Website:** <https://audio-tool.sytes.net/> — source in [`docs/`](docs/), hosting kit and deploy scripts in [`deploy/`](deploy/README.md).
 
+**Web app:** [web/](web/README.md) runs the same engine behind Google sign-in for invited users.
+
 ## Features
 
 | Area | What you get |
@@ -188,7 +190,7 @@ Tracks with a different sample rate are converted automatically. `--no-drift` es
 
 ### Key CLI flags
 
-`--out-dir` · `--config` · `--clean` · `--cut <pauses,clicks,breaths,fillers,repeats>` · `--transcribe` · `--model` · `--language` · `--fillers` · `--fillers-like` · `--crossfade-ms` · `--pause-keep` · `--polish` · `--polish-all` · `--mp3` · `--labels` · `--export-markers <all|csv,edl,...>` · `--once` · `--poll-ms` · `--settle-ms` · `-r/--recursive` · `--force` · `--dry-run` · `--no-pauses/--no-clicks/--no-breaths` · `--log-level` · `--log-file`
+`--out-dir` · `--config` · `--clean` · `--cut <pauses,clicks,breaths,fillers,repeats>` · `--transcribe` · `--model` · `--language` · `--fillers` · `--fillers-like` · `--crossfade-ms` · `--pause-keep` · `--polish` · `--polish-all` · `--mp3` · `--mono` · `--preview` · `--progress` · `--max-minutes` · `--labels` · `--export-markers <all|csv,edl,...>` · `--once` · `--poll-ms` · `--settle-ms` · `-r/--recursive` · `--force` · `--dry-run` · `--no-pauses/--no-clicks/--no-breaths` · `--log-level` · `--log-file`
 
 `--clean` attenuates breath and click regions in place (same length) by `clean.attenuation`, with `clean.ramp_ms` fades just outside each region. `--cut` removes flagged regions and crossfades joins (shorter file).
 
