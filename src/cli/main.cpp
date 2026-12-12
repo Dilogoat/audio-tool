@@ -7,6 +7,7 @@
 #include "audio_core/Pipeline.hpp"
 #include "audio_core/PodcastExport.hpp"
 #include "audio_core/Polish.hpp"
+#include "audio_core/Resampler.hpp"
 #include "audio_core/Session.hpp"
 #include "audio_core/SpectralCleaner.hpp"
 #include "audio_core/Sync.hpp"
@@ -102,6 +103,10 @@ struct Options {
     double denoise_db = NAN;
 
     // MP3 publishing.
+    bool mono = false;      // force a mono render of stereo sources
+    bool preview = false;   // <name>.before.mp3 + <name>.peaks.json (web app)
+    double max_minutes = 0.0;  // 0 = no limit
+    bool progress = false;  // "@stage <name>" lines on stdout
     bool mp3 = false;
     int bitrate_kbps = 0;  // 0 = default
     audio_core::PodcastMetadata meta;
@@ -168,6 +173,10 @@ void print_usage() {
         "  --true-peak <dBTP>    True-peak ceiling for --normalize (default -1)\n"
         "  --breaths <mode>      keep | attenuate | room_tone (replace breaths with room tone)\n"
         "\nPUBLISH:\n"
+        "  --mono                Render stereo sources as mono (default: stereo stays stereo)\n"
+        "  --preview             Also write <name>.before.mp3 and <name>.peaks.json for A/B players\n"
+        "  --max-minutes <n>     Refuse recordings longer than this\n"
+        "  --progress            Print \"@stage <name>\" lines on stdout while working\n"
         "  --mp3                 Also write <name>.polished.mp3 with ID3 tags (implies --polish)\n"
         "  --bitrate <kbps>      MP3 bitrate (default: 96)\n"
         "  --title/--artist/--album/--year <text>  ID3 metadata\n"
@@ -189,6 +198,10 @@ void print_usage() {
         "  --log-level <lvl>     error | warn | info | debug (default: info)\n"
         "  --log-file <path>     Also write logs to a file\n"
         "  -h, --help            Show this help\n\n"
+        "ENVIRONMENT:\n"
+        "  AUDIO_TOOL_SCRATCH_DIR  Linux/macOS: keep large audio buffers in temporary files in\n"
+        "                          this folder instead of RAM, for long files on small machines\n"
+        "  AUDIO_TOOL_SCRATCH_MAX_MB  Fail a file that would need more scratch space than this\n\n"
         "OUTPUTS (per input <name>.<ext>):\n"
         "  <name>.markers.json   Detected events timeline\n"
         "  <name>.report.json    Per-file summary\n"
@@ -370,6 +383,14 @@ bool parse_args(int argc, char** argv, Options& opt, std::string& error) {
             }
         } else if (a == "--mp3") {
             opt.polish = opt.mp3 = true;
+        } else if (a == "--mono") {
+            opt.mono = true;
+        } else if (a == "--preview") {
+            opt.polish = opt.preview = true;
+        } else if (a == "--max-minutes") {
+            opt.max_minutes = need_number("--max-minutes", as_double);
+        } else if (a == "--progress") {
+            opt.progress = true;
         } else if (a == "--bitrate") {
             opt.bitrate_kbps = need_number("--bitrate", as_int);
         } else if (a == "--title") {
@@ -534,6 +555,44 @@ fs::path backup_session(const fs::path& session_path, const std::string& stem) {
 }
 
 // Processes a single audio file into job.out_dir using job.stem for every output.
+void print_stage(const Options& opt, const std::string& stage) {
+    if (opt.progress) {
+        std::cout << "@stage " << stage << std::endl;
+    }
+}
+
+// MP3 only exists at a few sample rates; anything else is resampled to 48 kHz.
+void write_mp3(const fs::path& path, const std::vector<std::vector<float>>& channels, int sample_rate,
+               const audio_core::PodcastMetadata& meta, const audio_core::Mp3Config& cfg) {
+    static constexpr int kRates[] = {8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000};
+    if (std::find(std::begin(kRates), std::end(kRates), sample_rate) != std::end(kRates)) {
+        audio_core::export_mp3_channels(path.string(), channels, sample_rate, meta, cfg);
+        return;
+    }
+    std::vector<std::vector<float>> converted;
+    for (const auto& c : channels) {
+        converted.push_back(audio_core::resample(c, sample_rate, 48000));
+    }
+    audio_core::export_mp3_channels(path.string(), converted, 48000, meta, cfg);
+}
+
+// Peak magnitude per bucket over all channels, for drawing a waveform.
+nlohmann::json waveform_peaks(const std::vector<std::vector<float>>& channels, std::size_t buckets) {
+    auto out = nlohmann::json::array();
+    const std::size_t n = channels.front().size();
+    buckets = (std::min)(buckets, n);
+    for (std::size_t b = 0; b < buckets; ++b) {
+        float peak = 0.0f;
+        for (const auto& c : channels) {
+            for (std::size_t i = n * b / buckets; i < n * (b + 1) / buckets; ++i) {
+                peak = (std::max)(peak, std::isfinite(c[i]) ? std::fabs(c[i]) : 0.0f);
+            }
+        }
+        out.push_back(std::round(peak * 1000.0f) / 1000.0);
+    }
+    return out;
+}
+
 FileOutcome process_file(const Job& job, const audio_core::Pipeline& pipeline, const Options& opt) {
     const fs::path& input = job.input;
     const fs::path& out_dir = job.out_dir;
@@ -554,6 +613,8 @@ FileOutcome process_file(const Job& job, const audio_core::Pipeline& pipeline, c
         const fs::path labels_path = out_dir / (stem + ".labels.txt");
         const fs::path polished_path = out_dir / (stem + ".polished.wav");
         const fs::path mp3_path = out_dir / (stem + ".polished.mp3");
+        const fs::path before_path = out_dir / (stem + ".before.mp3");
+        const fs::path peaks_path = out_dir / (stem + ".peaks.json");
         const fs::path transcript_path = out_dir / (stem + ".transcript.json");
         const fs::path srt_path = out_dir / (stem + ".srt");
         const fs::path vtt_path = out_dir / (stem + ".vtt");
@@ -561,7 +622,8 @@ FileOutcome process_file(const Job& job, const audio_core::Pipeline& pipeline, c
 
         // Safety: never write any output onto the source file.
         for (const fs::path& outp : {markers_path, report_path, session_path, cleaned_path, edited_path, labels_path,
-                                     polished_path, mp3_path, transcript_path, srt_path, vtt_path, txt_path}) {
+                                     polished_path, mp3_path, before_path, peaks_path, transcript_path, srt_path,
+                                     vtt_path, txt_path}) {
             if (fs::weakly_canonical(outp) == in_canon) {
                 outcome.error = "refusing to overwrite source file";
                 log.error(input.filename().string() + ": " + outcome.error);
@@ -581,6 +643,7 @@ FileOutcome process_file(const Job& job, const audio_core::Pipeline& pipeline, c
                 (opt.labels && !fs::exists(labels_path)) ||
                 (opt.polish && !fs::exists(polished_path)) ||
                 (opt.mp3 && !fs::exists(mp3_path)) ||
+                (opt.preview && (!fs::exists(before_path) || !fs::exists(peaks_path))) ||
                 (opt.transcribe && (!fs::exists(transcript_path) || !fs::exists(srt_path) ||
                                     !fs::exists(vtt_path) || !fs::exists(txt_path)));
             if (!any_missing) {
@@ -591,7 +654,8 @@ FileOutcome process_file(const Job& job, const audio_core::Pipeline& pipeline, c
         }
 
         const auto t0 = std::chrono::steady_clock::now();
-        const audio_core::AudioData audio = audio_core::AudioFile::load(input.string());
+        print_stage(opt, "analyze");
+        const audio_core::AudioData audio = audio_core::AudioFile::load(input.string(), opt.max_minutes * 60.0);
         auto result = pipeline.analyze(audio, opt.clean);
         const auto t1 = std::chrono::steady_clock::now();
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
@@ -605,7 +669,7 @@ FileOutcome process_file(const Job& job, const audio_core::Pipeline& pipeline, c
                  std::to_string(result.breath_count) + " breaths (" + std::to_string(ms) + " ms)");
         if (audio.source_channels > 1) {
             log.debug(input.filename().string() + ": " + std::to_string(audio.source_channels) +
-                      " channels mixed down to mono for analysis and audio outputs");
+                      " channels mixed down to mono for analysis");
         }
 
         if (opt.dry_run) {
@@ -751,11 +815,37 @@ FileOutcome process_file(const Job& job, const audio_core::Pipeline& pipeline, c
         nlohmann::json polish_report;
         if (opt.polish) {
             const auto t2 = std::chrono::steady_clock::now();
-            const auto polished = audio_core::polish(audio.samples, audio.sample_rate, review_markers,
-                                                     pipeline.config().polish, pipeline.config().clean,
-                                                     opt.cut ? &edit : nullptr);
+            std::vector<std::vector<float>> source;
+            if (audio.source_channels == 2 && !opt.mono) {
+                source = audio_core::AudioFile::load_channels(input.string(), opt.max_minutes * 60.0).channels;
+            } else {
+                source.push_back(audio.samples);
+            }
+            nlohmann::json peaks;
+            if (opt.preview) {
+                print_stage(opt, "preview");
+                audio_core::PodcastMetadata meta;
+                meta.title = stem + " (before)";
+                audio_core::Mp3Config mp3cfg;
+                mp3cfg.bitrate_kbps = 128;
+                write_mp3(before_path, source, audio.sample_rate, meta, mp3cfg);
+                peaks["before"] = waveform_peaks(source, 2000);
+            }
+            const auto polished = audio_core::polish_channels(
+                std::move(source), audio.sample_rate, review_markers, pipeline.config().polish,
+                pipeline.config().clean, opt.cut ? &edit : nullptr,
+                [&](const std::string& stage) { print_stage(opt, stage); });
+            print_stage(opt, "save");
             polish_report = polished.report.to_json();
-            audio_core::AudioFile::save_mono(polished_path.string(), polished.samples, audio.sample_rate);
+            polish_report["channels"] = polished.channels.size();
+            audio_core::AudioFile::save_channels(polished_path.string(), polished.channels, audio.sample_rate);
+            if (opt.preview) {
+                peaks["after"] = waveform_peaks(polished.channels, 2000);
+                std::ofstream out(peaks_path);
+                if (!(out << peaks.dump())) {
+                    throw std::runtime_error("Failed to write " + peaks_path.string());
+                }
+            }
             const auto& rep = polished.report;
             std::string stages;
             for (const auto& st : rep.stages_run) {
@@ -783,7 +873,7 @@ FileOutcome process_file(const Job& job, const audio_core::Pipeline& pipeline, c
                 if (opt.bitrate_kbps > 0) {
                     mp3cfg.bitrate_kbps = opt.bitrate_kbps;
                 }
-                audio_core::export_mp3(mp3_path.string(), polished.samples, audio.sample_rate, meta, mp3cfg);
+                write_mp3(mp3_path, polished.channels, audio.sample_rate, meta, mp3cfg);
                 log.debug("wrote " + mp3_path.string());
             }
         }

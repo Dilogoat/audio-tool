@@ -32,6 +32,10 @@ struct LoudnessStats {
 // is handled. O(N) time, O(N / (sample_rate / 10)) extra memory.
 LoudnessStats measure_loudness(const std::vector<float>& samples, int sample_rate);
 
+// Programme loudness of planar channels of equal length: weighted powers are
+// summed (BS.1770, weight 1.0 each), peaks are the maximum over the channels.
+LoudnessStats measure_loudness_channels(const std::vector<std::vector<float>>& channels, int sample_rate);
+
 struct NormalizeConfig {
     double target_lufs = -16.0;
     double true_peak_ceiling_dbtp = -1.0;
@@ -60,5 +64,18 @@ struct NormalizeResult {
 // crest factors leave the result noticeably below target.
 NormalizeResult normalize_loudness(const std::vector<float>& samples, int sample_rate,
                                    const NormalizeConfig& cfg = {});
+
+struct NormalizeChannelsResult {
+    std::vector<std::vector<float>> channels;
+    double gain_db = 0.0;
+    LoudnessStats before;
+    LoudnessStats after;
+    int limited_samples = 0;
+};
+
+// Same, for planar channels of equal length, with the gain and the limiter
+// linked across channels.
+NormalizeChannelsResult normalize_channels(std::vector<std::vector<float>> channels, int sample_rate,
+                                           const NormalizeConfig& cfg = {});
 
 }  // namespace audio_core

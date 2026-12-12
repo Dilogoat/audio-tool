@@ -23,6 +23,16 @@ std::vector<float> extract_room_tone(const std::vector<float>& samples, int samp
                                      const std::vector<Marker>& quiet_regions,
                                      double max_sec = 2.0);
 
+// The same search, returning where the tone is (length 0: none found), so every
+// channel of a stereo recording can take its tone from the same moment.
+struct RoomToneSpan {
+    std::size_t begin = 0;
+    std::size_t length = 0;
+};
+RoomToneSpan locate_room_tone(const std::vector<float>& samples, int sample_rate,
+                              const std::vector<Marker>& quiet_regions, double max_sec = 2.0);
+std::vector<float> copy_room_tone(const std::vector<float>& samples, const RoomToneSpan& span);
+
 // Generates `count` samples of seamless room tone from `tone`: randomly offset
 // chunks (half the tone length each) joined with equal-power (sin/cos)
 // crossfades of a third of the chunk, at most 4096 samples. Offsets that would

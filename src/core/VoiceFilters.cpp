@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <stdexcept>
 #include <utility>
 
 namespace audio_core {
@@ -446,7 +447,8 @@ PlosiveResult apply_highpass_and_plosive(const std::vector<float>& samples, int 
 // De-esser
 // ---------------------------------------------------------------------------
 
-DeEssResult apply_deesser(const std::vector<float>& samples, int sample_rate, const DeEssConfig& config) {
+DeEssResult apply_deesser(const std::vector<float>& samples, int sample_rate, const DeEssConfig& config,
+                          const std::vector<float>* sidechain) {
     DeEssResult res;
     const std::size_t n = samples.size();
     res.samples.resize(n);
@@ -455,6 +457,9 @@ DeEssResult apply_deesser(const std::vector<float>& samples, int sample_rate, co
     }
     if (n == 0 || sample_rate <= 0) {
         return res;
+    }
+    if (sidechain && sidechain->size() != n) {
+        throw std::invalid_argument("apply_deesser: sidechain length differs from the audio");
     }
     const double fs = static_cast<double>(sample_rate);
 
@@ -505,7 +510,7 @@ DeEssResult apply_deesser(const std::vector<float>& samples, int sample_rate, co
     std::vector<float>& y = res.samples;
 
     auto detect = [&](std::size_t j) {
-        const double v = static_cast<double>(y[j]);
+        const double v = sidechain ? sane((*sidechain)[j]) : static_cast<double>(y[j]);
         const double b = sc_band.process(v);
         band_env += a_env * (b * b - band_env);
         const double body = sc_body.process(v);

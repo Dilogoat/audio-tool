@@ -43,6 +43,10 @@ struct Mp3Config {
 void export_mp3(const std::string& path, const std::vector<float>& samples, int sample_rate,
                 const PodcastMetadata& meta, const Mp3Config& config = {});
 
+// Same for one (mono) or two (joint stereo) planar channels of equal length.
+void export_mp3_channels(const std::string& path, const std::vector<std::vector<float>>& channels, int sample_rate,
+                const PodcastMetadata& meta, const Mp3Config& config = {});
+
 // Loads chapters from a Podlove Simple Chapters JSON file (".json") or a plain
 // text file (anything else) with lines like "HH:MM:SS(.mmm) Title" or
 // "MM:SS Title", optionally ending in "<url>". Blank lines and lines starting

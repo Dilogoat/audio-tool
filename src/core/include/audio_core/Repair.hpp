@@ -104,4 +104,9 @@ struct DeclipResult {
 DeclipResult declip(const std::vector<float>& samples, int sample_rate,
                     const DeclipConfig& config = {});
 
+// Declips planar channels in place, with one shared headroom gain. The result's
+// `samples` stays empty; regions_repaired is the total over the channels.
+DeclipResult declip_channels(std::vector<std::vector<float>>& channels, int sample_rate,
+                             const DeclipConfig& config = {});
+
 }  // namespace audio_core

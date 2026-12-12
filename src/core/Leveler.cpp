@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <deque>
+#include <utility>
 
 namespace audio_core {
 
@@ -18,8 +19,18 @@ double safe_or(double v, double fallback) { return std::isfinite(v) ? v : fallba
 LevelerResult apply_leveler(const std::vector<float>& samples, int sample_rate,
                             const LevelerConfig& cfg) {
     LevelerResult result;
-    result.samples = samples;
-    if (samples.empty() || sample_rate <= 0) {
+    std::vector<std::vector<float>> channels{samples};
+    const auto range = level_channels(channels, sample_rate, cfg);
+    result.samples = std::move(channels.front());
+    result.min_gain_db = range.min_gain_db;
+    result.max_gain_db = range.max_gain_db;
+    return result;
+}
+
+LevelerGainRange level_channels(std::vector<std::vector<float>>& channels, int sample_rate,
+                                const LevelerConfig& cfg) {
+    LevelerGainRange result;
+    if (channels.empty() || channels.front().empty() || sample_rate <= 0) {
         return result;
     }
 
@@ -28,7 +39,8 @@ LevelerResult apply_leveler(const std::vector<float>& samples, int sample_rate,
     const double max_cut = (std::max)(0.0, safe_or(cfg.max_cut_db, 12.0));
     const double gate_db = safe_or(cfg.gate_dbfs, -50.0);
 
-    const std::size_t n = samples.size();
+    const std::size_t n = channels.front().size();
+    const double channel_count = static_cast<double>(channels.size());
     const std::size_t hop = static_cast<std::size_t>(
         (std::max)(1LL, std::llround(kHopSec * sample_rate)));
     const std::size_t hops = (n + hop - 1) / hop;
@@ -49,11 +61,16 @@ LevelerResult apply_leveler(const std::vector<float>& samples, int sample_rate,
         float p = 0.0f;
         const std::size_t begin = h * hop;
         const std::size_t end = (std::min)(n, begin + hop);
-        for (std::size_t i = begin; i < end; ++i) {
-            const float v = std::isfinite(samples[i]) ? samples[i] : 0.0f;
-            e += static_cast<double>(v) * static_cast<double>(v);
-            p = (std::max)(p, std::fabs(v));
+        // One shared envelope (mean power, loudest peak) keeps the stereo
+        // image still: every channel gets the same gain.
+        for (const auto& samples : channels) {
+            for (std::size_t i = begin; i < end; ++i) {
+                const float v = std::isfinite(samples[i]) ? samples[i] : 0.0f;
+                e += static_cast<double>(v) * static_cast<double>(v);
+                p = (std::max)(p, std::fabs(v));
+            }
         }
+        e /= channel_count;
         const double count = static_cast<double>(end - begin);
         const bool is_voiced = e > 0.0 && e / count >= gate_ms;
         voiced[h] = is_voiced ? 1 : 0;
@@ -168,8 +185,10 @@ LevelerResult apply_leveler(const std::vector<float>& samples, int sample_rate,
                 g = lin[h] + (lin[h + 1] - lin[h]) * frac;
             }
         }
-        const double v = static_cast<double>(samples[i]) * g;
-        result.samples[i] = std::isfinite(v) ? static_cast<float>(v) : 0.0f;
+        for (auto& samples : channels) {
+            const double v = static_cast<double>(samples[i]) * g;
+            samples[i] = std::isfinite(v) ? static_cast<float>(v) : 0.0f;
+        }
     }
     return result;
 }

@@ -124,7 +124,8 @@ double compression_for_bitrate(int kbps, const BitrateRange& range) {
 // ---------------------------------------------------------------------------
 // MP3 encoding through libsndfile (LAME).
 
-Bytes encode_mp3(const std::vector<float>& samples, int sample_rate, int bitrate_kbps) {
+Bytes encode_mp3(const std::vector<const std::vector<float>*>& channels, int sample_rate, int bitrate_kbps) {
+    const std::size_t frames = channels.front()->size();
     MemorySink sink;
     SF_VIRTUAL_IO vio{};
     vio.get_filelen = vio_get_filelen;
@@ -135,7 +136,7 @@ Bytes encode_mp3(const std::vector<float>& samples, int sample_rate, int bitrate
 
     SF_INFO info{};
     info.samplerate = sample_rate;
-    info.channels = 1;
+    info.channels = static_cast<int>(channels.size());
     info.format = SF_FORMAT_MPEG | SF_FORMAT_MPEG_LAYER_III;
 
     SNDFILE* file = sf_open_virtual(&vio, SFM_WRITE, &info, &sink);
@@ -157,13 +158,15 @@ Bytes encode_mp3(const std::vector<float>& samples, int sample_rate, int bitrate
 
     constexpr std::size_t kChunk = 16384;
     std::vector<float> chunk;
-    chunk.reserve(kChunk);
-    for (std::size_t offset = 0; offset < samples.size(); offset += kChunk) {
-        const std::size_t n = (std::min)(kChunk, samples.size() - offset);
+    chunk.reserve(kChunk * channels.size());
+    for (std::size_t offset = 0; offset < frames; offset += kChunk) {
+        const std::size_t n = (std::min)(kChunk, frames - offset);
         chunk.clear();
         for (std::size_t i = 0; i < n; ++i) {
-            const float s = samples[offset + i];
-            chunk.push_back(std::isfinite(s) ? std::clamp(s, -1.0f, 1.0f) : 0.0f);
+            for (const auto* samples : channels) {
+                const float s = (*samples)[offset + i];
+                chunk.push_back(std::isfinite(s) ? std::clamp(s, -1.0f, 1.0f) : 0.0f);
+            }
         }
         const auto written = sf_writef_float(file, chunk.data(), static_cast<sf_count_t>(n));
         if (written != static_cast<sf_count_t>(n)) {
@@ -553,8 +556,17 @@ void write_file_atomically(const std::string& path, const Bytes& head, const Byt
 
 }  // namespace
 
-void export_mp3(const std::string& path, const std::vector<float>& samples, int sample_rate,
-                const PodcastMetadata& meta, const Mp3Config& config) {
+namespace {
+
+void export_mp3_refs(const std::string& path, const std::vector<const std::vector<float>*>& channels,
+                     int sample_rate, const PodcastMetadata& meta, const Mp3Config& config) {
+    if (channels.empty() || channels.size() > 2) {
+        throw std::runtime_error("MP3 export needs one or two channels");
+    }
+    const auto& samples = *channels.front();
+    if (channels.back()->size() != samples.size()) {
+        throw std::runtime_error("MP3 export: channel lengths differ");
+    }
     if (!is_mp3_sample_rate(sample_rate)) {
         throw std::runtime_error("MP3 export does not support a sample rate of " + std::to_string(sample_rate) +
                                  " Hz (use 8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100 or 48000; "
@@ -580,10 +592,26 @@ void export_mp3(const std::string& path, const std::vector<float>& samples, int 
 
     const BitrateRange range = bitrate_range_for(sample_rate);
     const int bitrate = snap_bitrate((std::min)(config.bitrate_kbps, range.max_kbps), range);
-    const Bytes mp3 = encode_mp3(samples, sample_rate, bitrate);
+    const Bytes mp3 = encode_mp3(channels, sample_rate, bitrate);
     const std::size_t audio_offset = audio_start_offset(mp3);
 
     write_file_atomically(path, tag, mp3, audio_offset);
+}
+
+}  // namespace
+
+void export_mp3(const std::string& path, const std::vector<float>& samples, int sample_rate,
+                const PodcastMetadata& meta, const Mp3Config& config) {
+    export_mp3_refs(path, {&samples}, sample_rate, meta, config);
+}
+
+void export_mp3_channels(const std::string& path, const std::vector<std::vector<float>>& channels, int sample_rate,
+                const PodcastMetadata& meta, const Mp3Config& config) {
+    std::vector<const std::vector<float>*> refs;
+    for (const auto& c : channels) {
+        refs.push_back(&c);
+    }
+    export_mp3_refs(path, refs, sample_rate, meta, config);
 }
 
 // ---------------------------------------------------------------------------

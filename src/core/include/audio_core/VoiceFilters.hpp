@@ -115,6 +115,10 @@ struct DeEssResult {
 // Band edges are clamped to 0.45 * sample_rate (low is moved to high / 1.5 if
 // needed); if the resulting low edge is below 1.5 kHz the input is returned
 // unchanged.
-DeEssResult apply_deesser(const std::vector<float>& samples, int sample_rate, const DeEssConfig& config = {});
+//
+// With a `sidechain` (same length), the gain is derived from it instead of from
+// `samples`, so both channels of a stereo file can be reduced by the same amount.
+DeEssResult apply_deesser(const std::vector<float>& samples, int sample_rate, const DeEssConfig& config = {},
+                          const std::vector<float>* sidechain = nullptr);
 
 }  // namespace audio_core

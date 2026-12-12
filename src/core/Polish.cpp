@@ -180,60 +180,140 @@ nlohmann::json PolishReport::to_json() const {
     };
 }
 
+namespace {
+
+std::vector<float> mix_to_mono(const std::vector<std::vector<float>>& channels) {
+    std::vector<float> mix(channels.front().size());
+    const float scale = 1.0f / static_cast<float>(channels.size());
+    for (std::size_t i = 0; i < mix.size(); ++i) {
+        float sum = 0.0f;
+        for (const auto& c : channels) {
+            sum += c[i];
+        }
+        mix[i] = sum * scale;
+    }
+    return mix;
+}
+
+}  // namespace
+
 PolishResult polish(const std::vector<float>& samples, int sample_rate,
                     const std::vector<Marker>& markers, const PolishConfig& cfg,
                     const CleanConfig& clean, const EditConfig* cuts) {
-    PolishResult result;
+    std::vector<std::vector<float>> channels;
+    channels.push_back(samples);
+    auto r = polish_channels(std::move(channels), sample_rate, markers, cfg, clean, cuts);
+    return {std::move(r.channels.front()), std::move(r.report)};
+}
+
+PolishChannelsResult polish_channels(std::vector<std::vector<float>> channels, int sample_rate,
+                                     const std::vector<Marker>& markers, const PolishConfig& cfg,
+                                     const CleanConfig& clean, const EditConfig* cuts,
+                                     const std::function<void(const std::string&)>& on_stage) {
+    PolishChannelsResult result;
     auto& rep = result.report;
-    std::vector<float> x = samples;
-    if (x.empty() || sample_rate <= 0) {
-        result.samples = std::move(x);
+    auto& ch = channels;
+    if (ch.empty() || ch.front().empty() || sample_rate <= 0) {
+        result.channels = std::move(ch);
         return result;
     }
+    for (const auto& c : ch) {
+        if (c.size() != ch.front().size()) {
+            throw std::invalid_argument("polish: channel lengths differ");
+        }
+    }
+    const bool multi = ch.size() > 1;
+    const auto begin = [&](const char* stage) {
+        if (on_stage) {
+            on_stage(stage);
+        }
+    };
 
-    rep.loudness_before = measure_loudness(x, sample_rate);
-    rep.clipping = detect_clipping(x, sample_rate, cfg.declip_cfg.min_run, cfg.declip_cfg.level_fraction);
+    begin("measure");
+    rep.loudness_before = measure_loudness_channels(ch, sample_rate);
+    for (const auto& c : ch) {
+        // Report the worst channel.
+        auto a = detect_clipping(c, sample_rate, cfg.declip_cfg.min_run, cfg.declip_cfg.level_fraction);
+        if (&c == &ch.front() || a.clipped_percent > rep.clipping.clipped_percent) {
+            rep.clipping = std::move(a);
+        }
+    }
 
     if (cfg.declip) {
-        auto r = declip(x, sample_rate, cfg.declip_cfg);
-        x = std::move(r.samples);
+        begin("declip");
+        const auto r = declip_channels(ch, sample_rate, cfg.declip_cfg);
         rep.clip_regions_repaired = r.regions_repaired;
         rep.declip_headroom_gain_db = r.headroom_gain_db;
         rep.stages_run.push_back("declip");
     }
     if (cfg.dehum) {
-        auto r = remove_hum(x, sample_rate, cfg.hum);
-        x = std::move(r.samples);
-        rep.hum_detected = r.hum_detected;
-        rep.hum_fundamental_hz = r.fundamental_hz;
+        begin("dehum");
+        if (!multi) {
+            auto r = remove_hum(ch[0], sample_rate, cfg.hum);
+            ch[0] = std::move(r.samples);
+            rep.hum_detected = r.hum_detected;
+            rep.hum_fundamental_hz = r.fundamental_hz;
+        } else {
+            // Decide once, on the mix, then notch every channel alike.
+            const auto found = remove_hum(mix_to_mono(ch), sample_rate, cfg.hum);
+            rep.hum_detected = found.hum_detected;
+            rep.hum_fundamental_hz = found.fundamental_hz;
+            if (found.fundamental_hz > 0.0) {
+                HumConfig forced = cfg.hum;
+                forced.auto_detect = false;
+                forced.fundamental_hz = found.fundamental_hz;
+                for (auto& c : ch) {
+                    c = std::move(remove_hum(c, sample_rate, forced).samples);
+                }
+            }
+        }
         rep.stages_run.push_back("dehum");
     }
     if (cfg.highpass) {
-        auto r = apply_highpass_and_plosive(x, sample_rate, cfg.plosive);
-        x = std::move(r.samples);
-        rep.plosives_suppressed = r.plosives_suppressed;
+        begin("highpass");
+        for (auto& c : ch) {
+            auto r = apply_highpass_and_plosive(c, sample_rate, cfg.plosive);
+            c = std::move(r.samples);
+            rep.plosives_suppressed = (std::max)(rep.plosives_suppressed, r.plosives_suppressed);
+        }
         rep.stages_run.push_back("highpass");
     }
     if (cfg.repair_clicks) {
-        auto r = repair_clicks(x, sample_rate, markers, cfg.click_repair);
-        x = std::move(r.samples);
-        rep.clicks_repaired = r.repaired;
-        rep.clicks_skipped = r.skipped;
+        begin("repair_clicks");
+        for (auto& c : ch) {
+            auto r = repair_clicks(c, sample_rate, markers, cfg.click_repair);
+            c = std::move(r.samples);
+            rep.clicks_repaired = r.repaired;  // same markers, so the same count per channel
+            rep.clicks_skipped = r.skipped;
+        }
         rep.stages_run.push_back("repair_clicks");
     }
 
     const auto pauses = of_type(markers, MarkerType::Pause);
     if (cfg.denoise) {
-        auto r = reduce_noise(x, sample_rate, pauses, cfg.noise);
-        x = std::move(r.samples);
-        rep.noise_floor_before_dbfs = r.noise_floor_before_dbfs;
-        rep.noise_floor_after_dbfs = r.noise_floor_after_dbfs;
+        begin("denoise");
+        for (auto& c : ch) {
+            auto r = reduce_noise(c, sample_rate, pauses, cfg.noise);
+            c = std::move(r.samples);
+            // Report the noisier channel.
+            if (&c == &ch.front() || r.noise_floor_before_dbfs > rep.noise_floor_before_dbfs) {
+                rep.noise_floor_before_dbfs = r.noise_floor_before_dbfs;
+                rep.noise_floor_after_dbfs = r.noise_floor_after_dbfs;
+            }
+        }
         rep.stages_run.push_back("denoise");
     }
     if (cfg.deess) {
-        auto r = apply_deesser(x, sample_rate, cfg.deess_cfg);
-        x = std::move(r.samples);
-        rep.sibilance_events = r.events;
+        begin("deess");
+        std::vector<float> key;
+        if (multi) {
+            key = mix_to_mono(ch);
+        }
+        for (auto& c : ch) {
+            auto r = apply_deesser(c, sample_rate, cfg.deess_cfg, multi ? &key : nullptr);
+            c = std::move(r.samples);
+            rep.sibilance_events = r.events;
+        }
         rep.stages_run.push_back("deess");
     }
 
@@ -245,48 +325,65 @@ PolishResult polish(const std::vector<float>& samples, int sample_rate,
         }
     }
     bool attenuate = cfg.breath_mode == BreathMode::Attenuate;
+    if (cfg.breath_mode != BreathMode::Keep) {
+        begin("breaths");
+    }
     if (cfg.breath_mode == BreathMode::RoomTone) {
         // Capture room tone after denoise so the fill matches the cleaned floor.
-        const auto tone = extract_room_tone(x, sample_rate, pauses, cfg.room_tone_max_sec);
-        auto r = fill_with_room_tone(x, sample_rate, duck_markers, tone, cfg.room_tone);
-        if (r.regions_filled > 0) {
-            x = std::move(r.samples);
-            rep.breaths_filled = r.regions_filled;
+        // The first channel with usable tone decides where it is taken from.
+        RoomToneSpan span;
+        for (std::size_t c = 0; c < ch.size() && span.length == 0; ++c) {
+            span = locate_room_tone(ch[c], sample_rate, pauses, cfg.room_tone_max_sec);
+        }
+        for (auto& c : ch) {
+            const auto tone = copy_room_tone(c, span);
+            auto r = fill_with_room_tone(c, sample_rate, duck_markers, tone, cfg.room_tone);
+            if (r.regions_filled > 0) {
+                c = std::move(r.samples);
+                rep.breaths_filled = r.regions_filled;
+            }
+        }
+        if (rep.breaths_filled > 0) {
             rep.stages_run.push_back("breaths:room_tone");
-        } else if (tone.empty()) {
+        } else if (span.length == 0) {
             attenuate = true;  // no usable room tone in this recording
         }
     }
     if (attenuate) {
-        x = SpectralCleaner{}.clean(x, sample_rate, duck_markers, clean);
+        for (auto& c : ch) {
+            c = SpectralCleaner{}.clean(c, sample_rate, duck_markers, clean);
+        }
         rep.stages_run.push_back("breaths:attenuate");
     }
 
     if (cuts != nullptr) {
-        auto r = apply_cuts(x, sample_rate, markers, *cuts);
-        x = std::move(r.samples);
-        rep.regions_cut = r.regions_cut;
-        rep.removed_sec = r.removed_sec;
+        begin("cuts");
+        for (auto& c : ch) {
+            auto r = apply_cuts(c, sample_rate, markers, *cuts);
+            c = std::move(r.samples);
+            rep.regions_cut = r.regions_cut;
+            rep.removed_sec = r.removed_sec;
+        }
         rep.stages_run.push_back("cuts");
     }
     if (cfg.level) {
-        auto r = apply_leveler(x, sample_rate, cfg.leveler);
-        x = std::move(r.samples);
+        begin("level");
+        const auto r = level_channels(ch, sample_rate, cfg.leveler);
         rep.leveler_min_gain_db = r.min_gain_db;
         rep.leveler_max_gain_db = r.max_gain_db;
         rep.stages_run.push_back("level");
     }
     if (cfg.normalize) {
-        auto r = normalize_loudness(x, sample_rate, cfg.loudness);
-        x = std::move(r.samples);
+        begin("normalize");
+        auto r = normalize_channels(std::move(ch), sample_rate, cfg.loudness);
+        result.channels = std::move(r.channels);
         rep.normalize_gain_db = r.gain_db;
         rep.loudness_after = r.after;
         rep.stages_run.push_back("normalize");
     } else {
-        rep.loudness_after = measure_loudness(x, sample_rate);
+        rep.loudness_after = measure_loudness_channels(ch, sample_rate);
+        result.channels = std::move(ch);
     }
-
-    result.samples = std::move(x);
     return result;
 }
 

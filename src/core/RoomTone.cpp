@@ -202,8 +202,8 @@ private:
 
 }  // namespace
 
-std::vector<float> extract_room_tone(const std::vector<float>& samples, int sample_rate,
-                                     const std::vector<Marker>& quiet_regions, double max_sec) {
+RoomToneSpan locate_room_tone(const std::vector<float>& samples, int sample_rate,
+                              const std::vector<Marker>& quiet_regions, double max_sec) {
     if (samples.empty() || sample_rate <= 0 || !(max_sec > 0.0) || !std::isfinite(max_sec)) {
         return {};
     }
@@ -252,11 +252,21 @@ std::vector<float> extract_room_tone(const std::vector<float>& samples, int samp
         }
     }
 
-    std::vector<float> tone(best->size());
+    return {best->begin, best->size()};
+}
+
+std::vector<float> copy_room_tone(const std::vector<float>& samples, const RoomToneSpan& span) {
+    const std::size_t begin = std::min(span.begin, samples.size());
+    std::vector<float> tone(std::min(span.length, samples.size() - begin));
     for (std::size_t i = 0; i < tone.size(); ++i) {
-        tone[i] = static_cast<float>(finite_or_zero(samples[best->begin + i]));
+        tone[i] = static_cast<float>(finite_or_zero(samples[begin + i]));
     }
     return tone;
+}
+
+std::vector<float> extract_room_tone(const std::vector<float>& samples, int sample_rate,
+                                     const std::vector<Marker>& quiet_regions, double max_sec) {
+    return copy_room_tone(samples, locate_room_tone(samples, sample_rate, quiet_regions, max_sec));
 }
 
 std::vector<float> synthesize_room_tone(const std::vector<float>& tone, std::size_t count, std::uint32_t seed) {

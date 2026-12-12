@@ -41,4 +41,13 @@ struct LevelerResult {
 LevelerResult apply_leveler(const std::vector<float>& samples, int sample_rate,
                             const LevelerConfig& cfg = {});
 
+// Levels planar channels of equal length in place with one shared gain curve
+// (from their mean power and loudest peak), so the stereo image does not move.
+struct LevelerGainRange {
+    double min_gain_db = 0.0;
+    double max_gain_db = 0.0;
+};
+LevelerGainRange level_channels(std::vector<std::vector<float>>& channels, int sample_rate,
+                                const LevelerConfig& cfg = {});
+
 }  // namespace audio_core

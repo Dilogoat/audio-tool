@@ -12,6 +12,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -112,5 +113,21 @@ struct PolishResult {
 PolishResult polish(const std::vector<float>& samples, int sample_rate,
                     const std::vector<Marker>& markers, const PolishConfig& config,
                     const CleanConfig& clean = {}, const EditConfig* cuts = nullptr);
+
+struct PolishChannelsResult {
+    std::vector<std::vector<float>> channels;
+    PolishReport report;
+};
+
+// The same chain over planar channels of equal length (mono or stereo).
+// Markers come from a mono analysis. Level-dependent stages (declip headroom,
+// de-esser, leveler, normalize) share one gain across the channels and room
+// tone is taken from the same moment, so the stereo image is preserved. With
+// one channel the output is identical to polish(). `on_stage` is called with
+// each stage's name as it starts.
+PolishChannelsResult polish_channels(std::vector<std::vector<float>> channels, int sample_rate,
+                                     const std::vector<Marker>& markers, const PolishConfig& config,
+                                     const CleanConfig& clean = {}, const EditConfig* cuts = nullptr,
+                                     const std::function<void(const std::string&)>& on_stage = {});
 
 }  // namespace audio_core

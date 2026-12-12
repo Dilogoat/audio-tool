@@ -668,13 +668,11 @@ ClipAnalysis detect_clipping(const std::vector<float>& samples, int sample_rate,
     return analysis;
 }
 
-DeclipResult declip(const std::vector<float>& samples, int sample_rate, const DeclipConfig& config) {
-    DeclipResult result;
-    result.samples = samples;
-    if (samples.empty() || sample_rate <= 0) {
-        return result;
-    }
-    std::vector<float>& out = result.samples;
+namespace {
+
+// Repairs clipped runs of one channel in place; peaks may exceed +-1 after.
+int declip_in_place(std::vector<float>& out, int sample_rate, const DeclipConfig& config) {
+    int regions_repaired = 0;
     const Index n = static_cast<Index>(out.size());
     const double sr = static_cast<double>(sample_rate);
 
@@ -728,25 +726,49 @@ DeclipResult declip(const std::vector<float>& samples, int sample_rate, const De
                     out[static_cast<std::size_t>(t)] = static_cast<float>(w[static_cast<std::size_t>(t - w0)]);
                 }
             }
-            result.regions_repaired += static_cast<int>(j - i + 1);
+            regions_repaired += static_cast<int>(j - i + 1);
         }
         i = j + 1;
     }
+    return regions_repaired;
+}
 
+}  // namespace
+
+DeclipResult declip(const std::vector<float>& samples, int sample_rate, const DeclipConfig& config) {
+    std::vector<std::vector<float>> channels{samples};
+    DeclipResult result = declip_channels(channels, sample_rate, config);
+    result.samples = std::move(channels.front());
+    return result;
+}
+
+DeclipResult declip_channels(std::vector<std::vector<float>>& channels, int sample_rate,
+                             const DeclipConfig& config) {
+    DeclipResult result;
+    if (channels.empty() || channels.front().empty() || sample_rate <= 0) {
+        return result;
+    }
     float peak = 0.0f;
-    for (const float v : out) {
-        peak = (std::max)(peak, std::fabs(v));
+    for (auto& out : channels) {
+        result.regions_repaired += declip_in_place(out, sample_rate, config);
+        for (const float v : out) {
+            peak = (std::max)(peak, std::fabs(v));
+        }
     }
     if (peak > 1.0f) {
         if (config.apply_headroom) {
             const double gain = 0.98 / static_cast<double>(peak);
-            for (auto& v : out) {
-                v = static_cast<float>(v * gain);
+            for (auto& out : channels) {
+                for (auto& v : out) {
+                    v = static_cast<float>(v * gain);
+                }
             }
             result.headroom_gain_db = 20.0 * std::log10(gain);
         } else {
-            for (auto& v : out) {
-                v = std::clamp(v, -1.0f, 1.0f);
+            for (auto& out : channels) {
+                for (auto& v : out) {
+                    v = std::clamp(v, -1.0f, 1.0f);
+                }
             }
         }
     }

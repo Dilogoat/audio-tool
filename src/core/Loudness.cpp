@@ -171,21 +171,33 @@ long long sub_block_start(long long k, int sample_rate) {
     return std::llround(static_cast<double>(k) * sample_rate / 10.0);
 }
 
-double true_peak_linear(const std::vector<float>& x, const TruePeakInterpolator& interp) {
-    const long long n = static_cast<long long>(x.size());
+using ChannelRefs = std::vector<const std::vector<float>*>;
+
+ChannelRefs refs_of(const std::vector<std::vector<float>>& channels) {
+    ChannelRefs refs;
+    for (const auto& c : channels) {
+        refs.push_back(&c);
+    }
+    return refs;
+}
+
+double true_peak_linear(const ChannelRefs& channels, const TruePeakInterpolator& interp) {
     double peak = 0.0;
-    for (long long i = 0; i < n; ++i) {
-        peak = (std::max)(peak, interp.interval_peak(x.data(), i, n));
+    for (const auto* x : channels) {
+        const long long n = static_cast<long long>(x->size());
+        for (long long i = 0; i < n; ++i) {
+            peak = (std::max)(peak, interp.interval_peak(x->data(), i, n));
+        }
     }
     return peak;
 }
 
-// Look-ahead limiter on `y` (in place) so every interpolated peak stays below
-// `ceiling` (linear). Returns the number of samples whose gain was reduced.
-long long limit_in_place(std::vector<float>& y, int sample_rate, double ceiling,
+// Look-ahead limiter on all channels (in place, one shared gain) so every
+// interpolated peak stays below `ceiling` (linear). Returns the number of samples whose gain was reduced.
+long long limit_in_place(std::vector<std::vector<float>>& channels, int sample_rate, double ceiling,
                          double lookahead_ms, double release_ms,
                          const TruePeakInterpolator& interp) {
-    const long long n = static_cast<long long>(y.size());
+    const long long n = channels.empty() ? 0 : static_cast<long long>(channels.front().size());
     if (n == 0 || !(ceiling > 0.0)) {
         return 0;
     }
@@ -200,7 +212,10 @@ long long limit_in_place(std::vector<float>& y, int sample_rate, double ceiling,
     double prev_peak = 0.0;
     bool any = false;
     for (long long i = 0; i < n; ++i) {
-        const double peak = interp.interval_peak(y.data(), i, n);
+        double peak = 0.0;
+        for (const auto& y : channels) {
+            peak = (std::max)(peak, interp.interval_peak(y.data(), i, n));
+        }
         const double both = (std::max)(peak, prev_peak);
         prev_peak = peak;
         double r = 1.0;
@@ -255,31 +270,33 @@ long long limit_in_place(std::vector<float>& y, int sample_rate, double ceiling,
         if (s < 1.0 - 1e-6) {
             ++reduced;
         }
-        y[static_cast<std::size_t>(i)] =
-            static_cast<float>(static_cast<double>(y[static_cast<std::size_t>(i)]) * s);
+        for (auto& y : channels) {
+            y[static_cast<std::size_t>(i)] =
+                static_cast<float>(static_cast<double>(y[static_cast<std::size_t>(i)]) * s);
+        }
     }
     return reduced;
 }
 
-}  // namespace
-
-LoudnessStats measure_loudness(const std::vector<float>& samples, int sample_rate) {
+LoudnessStats measure(const ChannelRefs& channels, int sample_rate) {
     LoudnessStats stats;
-    if (samples.empty() || sample_rate <= 0) {
+    if (channels.empty() || channels.front()->empty() || sample_rate <= 0) {
         return stats;
     }
-    const long long n = static_cast<long long>(samples.size());
+    const long long n = static_cast<long long>(channels.front()->size());
 
     // Peaks.
     double sample_peak = 0.0;
-    for (const float s : samples) {
-        const double a = std::fabs(static_cast<double>(s));
-        if (std::isfinite(a)) {
-            sample_peak = (std::max)(sample_peak, a);
+    for (const auto* samples : channels) {
+        for (const float s : *samples) {
+            const double a = std::fabs(static_cast<double>(s));
+            if (std::isfinite(a)) {
+                sample_peak = (std::max)(sample_peak, a);
+            }
         }
     }
     const TruePeakInterpolator interp;
-    const double true_peak = (std::max)(sample_peak, true_peak_linear(samples, interp));
+    const double true_peak = (std::max)(sample_peak, true_peak_linear(channels, interp));
     stats.sample_peak_dbfs = amplitude_to_db(sample_peak);
     stats.true_peak_dbtp = (std::max)(stats.sample_peak_dbfs, amplitude_to_db(true_peak));
 
@@ -287,15 +304,18 @@ LoudnessStats measure_loudness(const std::vector<float>& samples, int sample_rat
     // and 3 s short-term blocks are both whole multiples of the 100 ms hop.
     std::vector<double> sub_energy;
     std::vector<long long> sub_count;
-    KWeighting kw(sample_rate);
+    // BS.1770 sums the weighted channel powers (left/right/mono weight 1.0).
+    std::vector<KWeighting> kw(channels.size(), KWeighting(sample_rate));
     {
         long long k = 0;
         long long start = 0;
         long long end = sub_block_start(1, sample_rate);
         double acc = 0.0;
         for (long long i = 0; i < n; ++i) {
-            const double v = kw.process(static_cast<double>(samples[static_cast<std::size_t>(i)]));
-            acc += std::isfinite(v) ? v * v : 0.0;
+            for (std::size_t c = 0; c < channels.size(); ++c) {
+                const double v = kw[c].process(static_cast<double>((*channels[c])[static_cast<std::size_t>(i)]));
+                acc += std::isfinite(v) ? v * v : 0.0;
+            }
             if (i + 1 == end) {
                 sub_energy.push_back(acc);
                 sub_count.push_back(end - start);
@@ -396,16 +416,39 @@ LoudnessStats measure_loudness(const std::vector<float>& samples, int sample_rat
     return stats;
 }
 
+}  // namespace
+
+LoudnessStats measure_loudness(const std::vector<float>& samples, int sample_rate) {
+    return measure({&samples}, sample_rate);
+}
+
+LoudnessStats measure_loudness_channels(const std::vector<std::vector<float>>& channels, int sample_rate) {
+    return measure(refs_of(channels), sample_rate);
+}
+
 NormalizeResult normalize_loudness(const std::vector<float>& samples, int sample_rate,
                                    const NormalizeConfig& cfg) {
+    auto r = normalize_channels({samples}, sample_rate, cfg);
     NormalizeResult result;
-    result.samples = samples;
-    result.before = measure_loudness(samples, sample_rate);
+    result.samples = std::move(r.channels.front());
+    result.gain_db = r.gain_db;
+    result.limited_samples = r.limited_samples;
+    result.before = r.before;
+    result.after = r.after;
+    return result;
+}
+
+NormalizeChannelsResult normalize_channels(std::vector<std::vector<float>> source, int sample_rate,
+                                           const NormalizeConfig& cfg) {
+    NormalizeChannelsResult result;
+    result.before = measure_loudness_channels(source, sample_rate);
     result.after = result.before;
-    if (samples.empty() || sample_rate <= 0 ||
+    if (source.empty() || source.front().empty() || sample_rate <= 0 ||
         result.before.integrated_lufs <= kLoudnessFloorLufs || !std::isfinite(cfg.target_lufs)) {
+        result.channels = std::move(source);
         return result;
     }
+    result.channels.resize(source.size());
 
     const double ceiling_db = std::isfinite(cfg.true_peak_ceiling_dbtp) ? cfg.true_peak_ceiling_dbtp : -1.0;
     const double ceiling = std::pow(10.0, ceiling_db / 20.0);
@@ -425,33 +468,40 @@ NormalizeResult normalize_loudness(const std::vector<float>& samples, int sample
     double gain_db = base_gain_db;
     for (int attempt = 0; attempt < kMaxGainPasses; ++attempt) {
         const double gain = std::pow(10.0, gain_db / 20.0);
-        for (std::size_t i = 0; i < samples.size(); ++i) {
-            const double v = static_cast<double>(samples[i]) * gain;
-            result.samples[i] = std::isfinite(v) ? static_cast<float>(v) : 0.0f;
+        for (std::size_t c = 0; c < source.size(); ++c) {
+            const auto& in = source[c];
+            auto& out = result.channels[c];
+            out.resize(in.size());
+            for (std::size_t i = 0; i < in.size(); ++i) {
+                const double v = static_cast<double>(in[i]) * gain;
+                out[i] = std::isfinite(v) ? static_cast<float>(v) : 0.0f;
+            }
         }
 
         long long limited = 0;
         for (int pass = 0; pass < 4; ++pass) {
-            if (true_peak_linear(result.samples, interp) <= ceiling) {
+            if (true_peak_linear(refs_of(result.channels), interp) <= ceiling) {
                 break;
             }
             const long long reduced =
-                limit_in_place(result.samples, sample_rate, internal_ceiling,
+                limit_in_place(result.channels, sample_rate, internal_ceiling,
                                cfg.limiter_lookahead_ms, cfg.limiter_release_ms, interp);
             limited = (std::max)(limited, reduced);
         }
         // Final guard: if residual overshoot remains, scale the whole buffer.
-        const double final_tp = true_peak_linear(result.samples, interp);
+        const double final_tp = true_peak_linear(refs_of(result.channels), interp);
         if (final_tp > ceiling) {
             const double scale = ceiling / final_tp;
-            for (float& s : result.samples) {
-                s = static_cast<float>(static_cast<double>(s) * scale);
+            for (auto& ch : result.channels) {
+                for (float& s : ch) {
+                    s = static_cast<float>(static_cast<double>(s) * scale);
+                }
             }
         }
 
         result.gain_db = gain_db;
         result.limited_samples = static_cast<int>((std::min)(limited, static_cast<long long>(INT_MAX)));
-        result.after = measure_loudness(result.samples, sample_rate);
+        result.after = measure_loudness_channels(result.channels, sample_rate);
 
         const double shortfall = cfg.target_lufs - result.after.integrated_lufs;
         if (limited == 0 || std::fabs(shortfall) <= kToleranceLu ||

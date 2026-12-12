@@ -5,6 +5,11 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# The web server builds only the CLI, on Linux, from distribution packages:
+#   cmake -B build -DAUDIO_TOOL_GUI=OFF -DAUDIO_TOOL_ASR=OFF
+option(AUDIO_TOOL_GUI "Build the desktop application" ON)
+option(AUDIO_TOOL_ASR "Build speech-to-text (whisper.cpp)" ON)
+
 if(MSVC)
     add_compile_definitions(_USE_MATH_DEFINES NOMINMAX)
 endif()
@@ -48,8 +53,20 @@ target_include_directories(audio_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src/core/include
 )
 
-find_package(SndFile CONFIG REQUIRED)
-find_package(FFTW3 CONFIG REQUIRED)
+# vcpkg ships CMake configs for these; Linux distributions ship pkg-config files.
+find_package(SndFile CONFIG QUIET)
+if(NOT TARGET SndFile::sndfile)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(SNDFILE REQUIRED IMPORTED_TARGET sndfile>=1.1)
+    add_library(SndFile::sndfile ALIAS PkgConfig::SNDFILE)
+endif()
+if(DEFINED CMAKE_TOOLCHAIN_FILE)
+    find_package(FFTW3 CONFIG REQUIRED)
+else()
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(FFTW3 REQUIRED IMPORTED_TARGET fftw3)
+    add_library(FFTW3::fftw3 ALIAS PkgConfig::FFTW3)
+endif()
 find_package(Eigen3 CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
 
@@ -62,15 +79,17 @@ target_link_libraries(audio_core PUBLIC
 
 # Speech-to-text (whisper.cpp). Kept out of audio_core so the GUI and anything
 # else linking the core do not pull in whisper/ggml; the CLI and tests link it.
-find_package(whisper CONFIG REQUIRED)
-
-add_library(audio_asr STATIC
-    src/asr/Transcriber.cpp
-)
-
-target_link_libraries(audio_asr PUBLIC audio_core PRIVATE whisper)
+if(AUDIO_TOOL_ASR)
+    find_package(whisper CONFIG REQUIRED)
+    add_library(audio_asr STATIC src/asr/Transcriber.cpp)
+    target_link_libraries(audio_asr PUBLIC audio_core PRIVATE whisper)
+else()
+    add_library(audio_asr STATIC src/asr/TranscriberStub.cpp)
+    target_link_libraries(audio_asr PUBLIC audio_core)
+endif()
 
 # Desktop application
+if(AUDIO_TOOL_GUI)
 add_executable(audio_tool
     src/app/main.cpp
     src/app/App.cpp
@@ -122,6 +141,7 @@ else()
     target_compile_definitions(audio_tool PRIVATE
         ROOMTONE_RESOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/src/app/resources")
 endif()
+endif()  # AUDIO_TOOL_GUI
 
 # Headless CLI (no GUI dependencies)
 add_executable(audio_tool_cli
@@ -136,6 +156,8 @@ target_link_libraries(audio_tool_cli PRIVATE
 
 if(WIN32)
     target_sources(audio_tool_cli PRIVATE src/common/utf8.manifest)
+else()
+    target_sources(audio_tool_cli PRIVATE src/cli/SpillAlloc.cpp)
 endif()
 
 # Unit tests
@@ -171,8 +193,11 @@ add_executable(audio_tests
     tests/unit/test_resampler.cpp
     tests/unit/test_transcript.cpp
     tests/unit/test_fillers.cpp
-    tests/unit/test_transcriber.cpp
+    tests/unit/test_polish_channels.cpp
 )
+if(AUDIO_TOOL_ASR)
+    target_sources(audio_tests PRIVATE tests/unit/test_transcriber.cpp)
+endif()
 
 target_compile_definitions(audio_tests PRIVATE TEST_FIXTURES_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures")
 
