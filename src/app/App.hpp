@@ -23,6 +23,7 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -97,6 +98,9 @@ private:
     void run_polish();
     void export_polished_wav();
     void export_polished_mp3();
+    // Writes the polished render as WAV, or as MP3 when meta is given, on the
+    // polish worker. Stereo sources are rendered again in stereo first.
+    void run_export(const std::string& path, std::optional<std::pair<audio_core::PodcastMetadata, audio_core::Mp3Config>> mp3);
     nlohmann::json polish_signature() const;
     void reset_polish_state();  // callers hold data_mutex_
 
@@ -207,6 +211,16 @@ private:
     };
     std::shared_ptr<const PolishExtras> polish_extras_;
     nlohmann::json polished_signature_;
+    // What the last render was made from. The preview is a mono mix; exporting
+    // a stereo source renders both channels again with exactly these inputs.
+    struct PolishInputs {
+        audio_core::PolishConfig cfg;
+        audio_core::CleanConfig clean;
+        audio_core::EditConfig edit;
+        bool apply_cuts = false;
+        std::vector<audio_core::Marker> markers;
+    };
+    std::shared_ptr<const PolishInputs> polished_inputs_;
 
     bool has_audio_ = false;
     std::atomic<bool> analyzing_{false};

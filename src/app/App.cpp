@@ -876,8 +876,10 @@ void App::run_polish() {
             const auto clip = audio_core::detect_clipping(*samples, audio->sample_rate);
             extras->polished_clipped_percent = clip.clipped_percent;
 
+            auto inputs = std::make_shared<PolishInputs>(PolishInputs{cfg, clean, edit, apply_cuts, markers});
             std::lock_guard<std::mutex> lock(data_mutex_);
             if (generation == audio_generation_) {
+                polished_inputs_ = std::move(inputs);
                 polished_audio_ = std::move(samples);
                 polish_report_ = std::move(report);
                 polish_extras_ = std::move(extras);
@@ -895,28 +897,75 @@ void App::run_polish() {
 }
 
 void App::export_polished_wav() {
-    std::shared_ptr<const std::vector<float>> polished;
-    int sample_rate = 0;
+    if (polishing_) {
+        return;
+    }
     std::string stem;
     {
         std::lock_guard<std::mutex> lock(data_mutex_);
-        polished = polished_audio_;
-        sample_rate = audio_->sample_rate;
+        if (!polished_audio_) {
+            return;
+        }
         stem = fs::path(file_path_).stem().string();
-    }
-    if (!polished) {
-        return;
     }
     const auto path = app::save_wav_dialog("Export Polished Audio", stem + ".polished.wav");
     if (path.empty()) {
         return;
     }
-    try {
-        audio_core::AudioFile::save_mono(path, *polished, sample_rate);
-        set_status("Wrote " + fs::path(path).filename().string());
-    } catch (const std::exception& ex) {
-        set_error(std::string("Export failed: ") + ex.what());
+    run_export(path, std::nullopt);
+}
+
+void App::run_export(const std::string& path,
+                     std::optional<std::pair<audio_core::PodcastMetadata, audio_core::Mp3Config>> mp3) {
+    std::shared_ptr<const std::vector<float>> polished;
+    std::shared_ptr<const PolishInputs> inputs;
+    int sample_rate = 0;
+    int channels = 1;
+    std::string source;
+    {
+        std::lock_guard<std::mutex> lock(data_mutex_);
+        polished = polished_audio_;
+        inputs = polished_inputs_;
+        sample_rate = audio_->sample_rate;
+        channels = audio_->source_channels;
+        source = file_path_;
     }
+    if (!polished) {
+        return;
+    }
+    const bool stereo = channels == 2 && inputs;
+    if (polish_thread_.joinable()) {
+        polish_thread_.join();
+    }
+    polish_task_ = stereo ? "Rendering stereo" : (mp3 ? "Encoding MP3" : "Writing WAV");
+    polishing_ = true;
+    polish_thread_ = std::thread([this, path, polished, inputs, sample_rate, stereo, source, mp3 = std::move(mp3)]() {
+        try {
+            if (stereo) {
+                auto loaded = audio_core::AudioFile::load_channels(source);
+                auto render = audio_core::polish_channels(std::move(loaded.channels), loaded.sample_rate, inputs->markers,
+                                                          inputs->cfg, inputs->clean,
+                                                          inputs->apply_cuts ? &inputs->edit : nullptr);
+                if (mp3) {
+                    audio_core::export_mp3_channels(path, render.channels, loaded.sample_rate, mp3->first, mp3->second);
+                } else {
+                    audio_core::AudioFile::save_channels(path, render.channels, loaded.sample_rate);
+                }
+            } else if (mp3) {
+                audio_core::export_mp3(path, *polished, sample_rate, mp3->first, mp3->second);
+            } else {
+                audio_core::AudioFile::save_mono(path, *polished, sample_rate);
+            }
+            set_status("Wrote " + fs::path(path).filename().string() + (stereo ? " (stereo)" : ""));
+        } catch (const std::exception& ex) {
+            std::lock_guard<std::mutex> lock(data_mutex_);
+            status_error_ = std::string("Export failed: ") + ex.what();
+        } catch (...) {
+            std::lock_guard<std::mutex> lock(data_mutex_);
+            status_error_ = "Export failed";
+        }
+        polishing_ = false;
+    });
 }
 
 void App::export_polished_mp3() {
@@ -979,24 +1028,7 @@ void App::export_polished_mp3() {
     audio_core::Mp3Config mp3cfg;
     mp3cfg.bitrate_kbps = app::kMp3Bitrates[std::clamp(mp3_.bitrate_index, 0, 3)];
 
-    if (polish_thread_.joinable()) {
-        polish_thread_.join();
-    }
-    polish_task_ = "Encoding MP3";
-    polishing_ = true;
-    polish_thread_ = std::thread([this, path, polished, sample_rate, meta = std::move(meta), mp3cfg]() {
-        try {
-            audio_core::export_mp3(path, *polished, sample_rate, meta, mp3cfg);
-            set_status("Wrote " + fs::path(path).filename().string());
-        } catch (const std::exception& ex) {
-            std::lock_guard<std::mutex> lock(data_mutex_);
-            status_error_ = std::string("MP3 export failed: ") + ex.what();
-        } catch (...) {
-            std::lock_guard<std::mutex> lock(data_mutex_);
-            status_error_ = "MP3 export failed";
-        }
-        polishing_ = false;
-    });
+    run_export(path, std::make_pair(std::move(meta), mp3cfg));
 }
 
 // ---------------------------------------------------------------------------

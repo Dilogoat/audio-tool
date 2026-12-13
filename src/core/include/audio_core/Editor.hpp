@@ -20,6 +20,9 @@ struct EditConfig {
     double crossfade_ms = 5.0;
     // For pauses, optionally keep a short gap instead of removing entirely.
     double pause_keep_sec = 0.0;
+    // Removed whatever their type (a reviewer chose these one by one).
+    // Pauses among them still keep pause_keep_sec.
+    std::vector<Marker> forced;
 };
 
 struct EditResult {

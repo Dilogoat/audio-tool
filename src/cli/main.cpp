@@ -71,6 +71,7 @@ struct Options {
     bool cut_breaths = false;
     bool cut_fillers = false;
     bool cut_repeats = false;
+    bool cut_accepted = false;  // also cut markers a reviewer accepted, any type
     double crossfade_ms = 5.0;
     double pause_keep_sec = 0.0;
     bool no_drift = false;  // sync: offset only
@@ -83,6 +84,7 @@ struct Options {
     bool fillers = false;
     bool fillers_like = false;
     bool no_dtw = false;
+    int asr_threads = 0;  // 0 = whisper's default
     std::optional<std::string> asr_prompt;  // unset = TranscribeConfig default
 
     // Polished render (repair + mastering chain). Stage flags switch stages on
@@ -141,6 +143,7 @@ void print_usage() {
         "                        Comma list of: pauses,clicks,breaths,fillers,repeats\n"
         "                        (e.g. --cut pauses,breaths; fillers/repeats imply --fillers)\n"
         "  --crossfade-ms <ms>   Crossfade length at cut joins (default: 5)\n"
+        "  --cut-accepted        Also cut every marker accepted in review, whatever its type\n"
         "  --pause-keep <sec>    With --cut pauses: shorten pauses to this length instead of\n"
         "                        removing them (e.g. 0.4)\n"
         "  --labels              Write an Audacity label track (.labels.txt)\n"
@@ -156,6 +159,7 @@ void print_usage() {
         "  --fillers-like        Also flag discourse \"like\" (conservative; implies --fillers)\n"
         "  --asr-prompt <text>   Decoder prompt (default primes whisper to keep um/uh; \"\" = none)\n"
         "  --no-dtw              Use whisper's token timestamps instead of DTW word alignment\n"
+        "  --threads <n>         CPU threads for transcription (default: all, at most 8)\n"
         "  MODELS: download a ggml model once, e.g. ggml-base.en.bin (148 MB, good English\n"
         "  default) or ggml-tiny.en.bin (78 MB, fastest) from\n"
         "  https://huggingface.co/ggerganov/whisper.cpp/tree/main ; multilingual: ggml-small.bin.\n"
@@ -345,6 +349,8 @@ bool parse_args(int argc, char** argv, Options& opt, std::string& error) {
             }
         } else if (a == "--crossfade-ms") {
             opt.crossfade_ms = need_number("--crossfade-ms", as_double);
+        } else if (a == "--cut-accepted") {
+            opt.cut = opt.cut_accepted = true;
         } else if (a == "--pause-keep") {
             opt.pause_keep_sec = need_number("--pause-keep", as_double);
         } else if (a == "--no-drift") {
@@ -420,6 +426,12 @@ bool parse_args(int argc, char** argv, Options& opt, std::string& error) {
             opt.asr_prompt = need_value("--asr-prompt");
         } else if (a == "--no-dtw") {
             opt.no_dtw = true;
+        } else if (a == "--threads") {
+            opt.asr_threads = need_number("--threads", as_int);
+            if (opt.asr_threads < 1 || opt.asr_threads > 64) {
+                error = "--threads must be 1 to 64";
+                return false;
+            }
         } else if (a == "--fillers-like") {
             opt.fillers = opt.fillers_like = true;
         } else if (a == "--export-markers") {
@@ -697,9 +709,11 @@ FileOutcome process_file(const Job& job, const audio_core::Pipeline& pipeline, c
                 tcfg.model_path = opt.model_path;
                 tcfg.language = opt.language;
                 tcfg.dtw_timestamps = !opt.no_dtw;
+                tcfg.threads = opt.asr_threads;
                 if (opt.asr_prompt) {
                     tcfg.initial_prompt = *opt.asr_prompt;
                 }
+                print_stage(opt, "transcribe");
                 const auto t2 = std::chrono::steady_clock::now();
                 int last_decile = -1;
                 const std::string name = input.filename().string();
@@ -815,6 +829,13 @@ FileOutcome process_file(const Job& job, const audio_core::Pipeline& pipeline, c
         edit.cut_repeats = opt.cut_repeats;
         edit.crossfade_ms = opt.crossfade_ms;
         edit.pause_keep_sec = opt.pause_keep_sec;
+        if (opt.cut_accepted) {
+            for (const auto& item : session.markers) {
+                if (item.decision == audio_core::ReviewDecision::Accepted) {
+                    edit.forced.push_back(item.marker);
+                }
+            }
+        }
 
         nlohmann::json polish_report;
         if (opt.polish) {
