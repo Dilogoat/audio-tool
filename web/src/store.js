@@ -23,6 +23,8 @@ export class Store {
         expires_at INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS jobs_by_owner ON jobs(email, seq);
       CREATE INDEX IF NOT EXISTS jobs_by_status ON jobs(status, seq);
+      CREATE TABLE IF NOT EXISTS invites (
+        email TEXT PRIMARY KEY, invited_by TEXT NOT NULL, created_at INTEGER NOT NULL);
     `);
   }
 
@@ -40,6 +42,22 @@ export class Store {
   }
   pruneSessions(now = Date.now()) {
     this.db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(now);
+  }
+
+  isInvited(email) {
+    return Boolean(this.db.prepare('SELECT 1 FROM invites WHERE email = ?').get(email));
+  }
+  listInvites() {
+    return this.db.prepare('SELECT email, invited_by AS invitedBy, created_at AS createdAt FROM invites ORDER BY email').all();
+  }
+  // True when the address was not on the list yet.
+  addInvite(email, by, now = Date.now()) {
+    return this.db.prepare('INSERT OR IGNORE INTO invites VALUES (?, ?, ?)').run(email, by, now).changes === 1;
+  }
+  // Also ends that person's sessions.
+  removeInvite(email) {
+    this.db.prepare('DELETE FROM sessions WHERE email = ?').run(email);
+    return this.db.prepare('DELETE FROM invites WHERE email = ?').run(email).changes === 1;
   }
 
   jobDir(id) {

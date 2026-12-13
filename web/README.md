@@ -23,7 +23,8 @@ Tests, on Linux or in a container: `cd web && npm test`.
 |---|---|---|
 | `PUBLIC_URL` | `http://localhost:8080` | Must be https anywhere but localhost |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | none | OAuth client of type "Web application". Redirect address: `<PUBLIC_URL>/auth/google/callback` |
-| `ALLOWED_EMAILS_FILE` | `<DATA_DIR>/allowed-emails.txt` | One address per line, `#` for comments. Read again when it changes; removing an address signs that person out |
+| `ADMIN_EMAILS` | none | Comma-separated owners. They can always sign in, and invite or remove people on the studio's People panel. Removing someone signs them out |
+| `ALLOWED_EMAILS_FILE` | `<DATA_DIR>/allowed-emails.txt` | Optional extra invite list, one address per line, `#` for comments. Read again when it changes |
 | `DATA_DIR` | `/data` in the image | Uploads, results, sessions, temporary audio |
 | `MAX_MINUTES`, `MAX_UPLOAD_MB` | 60, 1200 | Per file |
 | `RETENTION_HOURS` | 24 | Finished files are deleted after this |

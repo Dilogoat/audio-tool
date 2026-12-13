@@ -52,7 +52,8 @@ export function createApp(config) {
   const cookie = (name, value, maxAge) =>
     `${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${config.secure ? '; Secure' : ''}`;
 
-  const allowed = (email) => (config.devLoginEmail ? email === config.devLoginEmail : allowlist.has(email));
+  const isAdmin = (email) => config.adminEmails.has(email);
+  const allowed = (email) => isAdmin(email) || store.isInvited(email) || allowlist.has(email);
   function currentUser(req) {
     const token = cookies(req)[SESSION];
     const session = token && store.getSession(token);
@@ -69,6 +70,14 @@ export function createApp(config) {
     if (job.status === 'queued') view.ahead = store.aheadOf(job);
     if (job.status === 'running') view.stage = worker.stageOf(job.id);
     return view;
+  }
+
+  function invitesView() {
+    return {
+      owners: [...config.adminEmails].sort(),
+      invited: store.listInvites(),
+      signInUrl: `${config.origin}/app/`,
+    };
   }
 
   function checkRoom(email, bytes) {
@@ -181,12 +190,28 @@ export function createApp(config) {
       if (!user) throw new HttpError(401, 'Sign in first');
       if (route === 'GET /api/me') {
         return json(res, 200, {
-          email: user.email, name: user.name,
+          email: user.email, name: user.name, admin: isAdmin(user.email),
           limits: {
             uploadBytes: config.maxUploadBytes, minutes: config.maxMinutes,
             retentionHours: config.retentionMs / 3600_000, extensions: [...EXTENSIONS],
           },
         });
+      }
+      if (url.pathname === '/api/invites' || url.pathname.startsWith('/api/invites/')) {
+        if (!isAdmin(user.email)) throw new HttpError(403, 'Only the owners can invite people');
+        if (route === 'GET /api/invites') return json(res, 200, invitesView());
+        if (route === 'POST /api/invites') {
+          const email = cleanEmail((await readJson(req)).email);
+          if (isAdmin(email)) throw new HttpError(409, 'That address is an owner and can already sign in.');
+          if (!store.addInvite(email, user.email)) throw new HttpError(409, 'That address is already invited.');
+          return json(res, 201, invitesView());
+        }
+        const target = req.method === 'DELETE' && decodeURIComponent(url.pathname.slice('/api/invites/'.length));
+        if (target) {
+          if (!store.removeInvite(target.toLowerCase())) throw new HttpError(404, 'That address is not invited.');
+          return json(res, 200, invitesView());
+        }
+        throw new HttpError(404, 'Not found');
       }
       if (route === 'GET /api/jobs') return json(res, 200, store.listJobs(user.email).map(jobView));
       if (route === 'POST /api/jobs') return json(res, 201, { id: await upload(req, user, url) });
@@ -275,6 +300,28 @@ function cookies(req) {
     if (at > 0) out[part.slice(0, at).trim()] = part.slice(at + 1).trim();
   }
   return out;
+}
+
+// Small JSON bodies only (invites); uploads stream separately.
+async function readJson(req) {
+  let body = '';
+  for await (const chunk of req) {
+    body += chunk;
+    if (body.length > 4096) throw new HttpError(413, 'Too much data');
+  }
+  try {
+    return JSON.parse(body);
+  } catch {
+    throw new HttpError(400, 'Expected JSON');
+  }
+}
+
+function cleanEmail(raw) {
+  const email = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (email.length > 254 || !/^[^\s@,;<>"]+@[^\s@,;<>"]+\.[a-z]{2,}$/.test(email)) {
+    throw new HttpError(400, 'That does not look like an email address.');
+  }
+  return email;
 }
 
 function cleanName(raw) {

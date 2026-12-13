@@ -25,6 +25,10 @@ export function loadConfig(env = process.env) {
     throw new Error('Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET');
   }
 
+  // Owners can always sign in and can invite and remove other people.
+  const adminEmails = new Set((env.ADMIN_EMAILS || '').split(',').map((e) => e.trim().toLowerCase()).filter(Boolean));
+  if (devLoginEmail) adminEmails.add(devLoginEmail);
+
   const dataDir = path.resolve(env.DATA_DIR || 'data');
   return {
     origin: publicUrl.origin,
@@ -33,9 +37,10 @@ export function loadConfig(env = process.env) {
     port: number(env, 'PORT', 8080),
     dataDir,
     enginePath: env.ENGINE_PATH || 'audio_tool_cli',
-    // One address per line, re-read when the file changes. Missing = nobody.
+    // Optional extra invite list: one address per line, re-read when it changes.
     allowlistPath: path.resolve(env.ALLOWED_EMAILS_FILE || path.join(dataDir, 'allowed-emails.txt')),
     devLoginEmail,
+    adminEmails,
     google: {
       clientId,
       clientSecret,

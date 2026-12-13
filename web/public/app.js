@@ -288,6 +288,54 @@ async function refresh() {
   if (wait) pollTimer = setTimeout(refresh, wait);
 }
 
+// ---- People (owners only)
+
+function renderPeople({ owners, invited }) {
+  const items = owners.map((email) => el('li', {}, el('span', {}, email), el('span', { className: 'tag' }, 'Owner')));
+  for (const { email } of invited) {
+    const remove = el('button', { className: 'btn quiet', type: 'button', 'aria-label': `Remove ${email}` }, 'Remove');
+    let timer = 0;
+    remove.onclick = async () => {
+      if (!timer) {
+        remove.textContent = 'Press again to remove';
+        timer = setTimeout(() => {
+          timer = 0;
+          remove.textContent = 'Remove';
+        }, 4000);
+        return;
+      }
+      clearTimeout(timer);
+      await changePeople(() => api(`/api/invites/${encodeURIComponent(email)}`, { method: 'DELETE' }),
+        `${email} can no longer sign in.`);
+    };
+    items.push(el('li', {}, el('span', {}, email), remove));
+  }
+  $('people-list').replaceChildren(...items);
+}
+
+async function changePeople(work, done) {
+  show($('people-error'));
+  show($('people-done'));
+  try {
+    renderPeople(await work());
+    show($('people-done'), done);
+    return true;
+  } catch (error) {
+    show($('people-error'), error.message);
+    return false;
+  }
+}
+
+$('invite').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const email = $('invite-email').value.trim();
+  if (!email) return show($('people-error'), 'Type the email of their Google account.');
+  const ok = await changePeople(
+    () => api('/api/invites', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email }) }),
+    `Invited ${email.toLowerCase()}. Send them the sign-in link.`);
+  if (ok) $('invite-email').value = '';
+});
+
 // ---- Session
 
 addEventListener('signed-out', () => {
@@ -312,6 +360,12 @@ try {
   $('file').accept = me.limits.extensions.map((ext) => `.${ext}`).join(',');
   setFile(null);
   $('who').hidden = $('studio').hidden = false;
+  if (me.admin) {
+    $('people').hidden = false;
+    const people = await api('/api/invites');
+    $('signin-url').textContent = people.signInUrl;
+    renderPeople(people);
+  }
   await refresh();
 } catch (error) {
   $('signin').hidden = false;

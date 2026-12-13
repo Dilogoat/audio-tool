@@ -12,7 +12,7 @@ services:
     environment:
       NODE_ENV: development
       PUBLIC_URL: http://localhost:8480
-      DEV_LOGIN_EMAIL: you@localhost.test # skips Google; refused anywhere but localhost
+      DEV_LOGIN_EMAIL: you@localhost.test # skips Google, signs in as an owner; refused anywhere but localhost
     ports: ["127.0.0.1:8480:8080"]
     volumes: ["data:/data"]
     cpus: 1

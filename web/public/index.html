@@ -31,6 +31,7 @@
 </main>
 
 <main id="studio" hidden>
+  <div class="side">
   <form id="form" class="panel setup" novalidate>
     <h1 id="form-title">New polish</h1>
     <label class="drop" id="drop">
@@ -107,6 +108,20 @@
       </div>
     </div>
   </form>
+
+  <section class="panel people" id="people" aria-labelledby="people-title" hidden>
+    <h2 id="people-title">People</h2>
+    <p class="hint">Invite someone by the email of their Google account. They sign in at <span id="signin-url"></span>.</p>
+    <form id="invite" class="invite" novalidate>
+      <label class="visually-hidden" for="invite-email">Email to invite</label>
+      <input type="email" id="invite-email" maxlength="254" placeholder="name@gmail.com" autocomplete="off">
+      <button class="btn" type="submit">Invite</button>
+    </form>
+    <p class="notice" id="people-error" role="alert" hidden></p>
+    <p class="done" id="people-done" role="status" hidden></p>
+    <ul class="list" id="people-list"></ul>
+  </section>
+  </div>
 
   <section class="results" aria-labelledby="results-title">
     <h2 id="results-title">Your files</h2>

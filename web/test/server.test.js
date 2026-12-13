@@ -43,7 +43,7 @@ before(async () => {
   const config = loadConfig({
     PUBLIC_URL: 'http://localhost:1', GOOGLE_CLIENT_ID: 'client', GOOGLE_CLIENT_SECRET: 'secret',
     DATA_DIR: path.join(dir, 'data'), ALLOWED_EMAILS_FILE: allowlist, ENGINE_PATH: engine,
-    MAX_UPLOAD_MB: '1', MIN_FREE_GB: '0.001', SCRATCH_GB: '0.1',
+    ADMIN_EMAILS: 'Owner@Example.com', MAX_UPLOAD_MB: '1', MIN_FREE_GB: '0.001', SCRATCH_GB: '0.1',
   });
   config.port = 0;
   config.host = '127.0.0.1';
@@ -112,6 +112,37 @@ test('a callback without the cookie that started it is refused', async () => {
   assert.ok(unseal(sealed));
   assert.equal(unseal(`x${sealed}`), null);
   assert.equal(unseal(seal({ exp: 1 })), null);
+});
+
+test('owners invite and remove people; nobody else can', async () => {
+  const owner = (await signIn('owner@example.com')).session;
+  const ada = (await signIn('ada@example.com')).session;
+  assert.equal((await (await call('/api/me', { cookie: owner })).json()).admin, true);
+  assert.equal((await (await call('/api/me', { cookie: ada })).json()).admin, false);
+  const invite = (cookie, email) => call('/api/invites', { method: 'POST', cookie, body: JSON.stringify({ email }) });
+
+  assert.equal((await invite(ada, 'carol@example.com')).status, 403);
+  assert.equal((await call('/api/invites', { cookie: ada })).status, 403);
+  assert.equal((await signIn('carol@example.com')).session, undefined);
+
+  assert.equal((await invite(owner, ' Carol@Example.com ')).status, 201);
+  assert.equal((await invite(owner, 'carol@example.com')).status, 409);
+  assert.equal((await invite(owner, 'owner@example.com')).status, 409);
+  for (const bad of ['', 'carol', 'a@b', 'a b@c.com', 'x'.repeat(250) + '@e.com']) assert.equal((await invite(owner, bad)).status, 400, bad);
+  assert.equal((await call('/api/invites', { method: 'POST', cookie: owner, body: '{' })).status, 400);
+  assert.equal((await call('/api/invites', { method: 'POST', cookie: owner, body: JSON.stringify({ email: 'z@e.com' }), headers: { origin: 'https://evil.example' } })).status, 403);
+
+  const list = await (await call('/api/invites', { cookie: owner })).json();
+  assert.deepEqual(list.owners, ['owner@example.com']);
+  assert.deepEqual(list.invited.map((i) => i.email), ['carol@example.com']);
+
+  const carol = (await signIn('carol@example.com')).session;
+  assert.equal((await call('/api/me', { cookie: carol })).status, 200);
+  assert.equal((await call('/api/invites/carol%40example.com', { method: 'DELETE', cookie: ada })).status, 403);
+  assert.equal((await call('/api/invites/carol%40example.com', { method: 'DELETE', cookie: owner })).status, 200);
+  assert.equal((await call('/api/me', { cookie: carol })).status, 401);
+  assert.equal((await signIn('carol@example.com')).session, undefined);
+  assert.equal((await call('/api/invites/carol%40example.com', { method: 'DELETE', cookie: owner })).status, 404);
 });
 
 test('removing an address ends its session', async () => {
