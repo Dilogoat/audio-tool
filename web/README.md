@@ -3,8 +3,21 @@
 Upload a recording, choose repairs, compare before and after, download the WAV or MP3.
 Only people on an invite list can sign in, with their Google account.
 
+Each finished file has three tools:
+
+- **Review edits**: every pause, breath, click, filler word and repeat that was found, on
+  the waveform and in a list. Listen to each, keep or cut it, or set a whole kind at once
+  (pauses are shortened, not removed). Applying runs the polish again from the original
+  upload with those cuts. The before/after player follows the cuts.
+- **Transcript** (when "Transcribe" was ticked): the words with times that match the edited
+  audio; select a line to jump there. Captions as SRT or VTT, and plain text.
+- **Publish**: a new MP3 with title, show, host, year, chapters and cover art.
+
 It is a small Node 24 server with no npm dependencies. It runs `audio_tool_cli` (the same
-engine as the desktop app) one file at a time, oldest first.
+engine as the desktop app) in two queues, each one file at a time, oldest first:
+transcriptions, which take about as long as the recording or more, and everything else, so
+a long transcription never holds up a polish. Engine processes run at low CPU priority
+(nice 19 for transcription, 10 otherwise), so the other sites on the machine come first.
 
 ## Try it locally
 
@@ -31,7 +44,10 @@ Tests, on Linux or in a container: `cd web && npm test`.
 | `MAX_WAITING_PER_USER`, `MAX_JOBS_PER_USER` | 3, 10 | |
 | `SCRATCH_GB` | 5 | Most disk one job may use for temporary audio |
 | `MIN_FREE_GB` | 3 | Disk always left free for the rest of the machine |
-| `JOB_TIMEOUT_MINUTES` | 60 | |
+| `JOB_TIMEOUT_MINUTES` | 60 | Polish and publish |
+| `WHISPER_MODEL` | `/models/ggml-base.en.bin` in the image | Transcription is offered only when this file exists |
+| `TRANSCRIBE_TIMEOUT_MINUTES` | 240 | |
+| `ASR_THREADS` | CPUs, at most 4 | Threads for transcription. Match the container's CPU limit |
 
 ## Why an hour of stereo fits in 1.5 GB
 

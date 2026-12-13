@@ -15,7 +15,7 @@ services:
       DEV_LOGIN_EMAIL: you@localhost.test # skips Google, signs in as an owner; refused anywhere but localhost
     ports: ["127.0.0.1:8480:8080"]
     volumes: ["data:/data"]
-    cpus: 1
+    cpus: 2
     mem_limit: 1536m
     memswap_limit: 1536m
     pids_limit: 128

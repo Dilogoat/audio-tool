@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 const GB = 1024 ** 3;
@@ -30,6 +32,8 @@ export function loadConfig(env = process.env) {
   if (devLoginEmail) adminEmails.add(devLoginEmail);
 
   const dataDir = path.resolve(env.DATA_DIR || 'data');
+  // Transcription is offered only when the whisper model is there.
+  const whisperModel = env.WHISPER_MODEL && fs.existsSync(env.WHISPER_MODEL) ? path.resolve(env.WHISPER_MODEL) : '';
   return {
     origin: publicUrl.origin,
     secure: publicUrl.protocol === 'https:',
@@ -52,6 +56,9 @@ export function loadConfig(env = process.env) {
     maxMinutes: number(env, 'MAX_MINUTES', 60),
     retentionMs: number(env, 'RETENTION_HOURS', 24) * 3600_000,
     jobTimeoutMs: number(env, 'JOB_TIMEOUT_MINUTES', 60) * 60_000,
+    whisperModel,
+    transcribeTimeoutMs: number(env, 'TRANSCRIBE_TIMEOUT_MINUTES', 240) * 60_000,
+    asrThreads: Math.round(number(env, 'ASR_THREADS', Math.min(4, os.availableParallelism()))),
     maxWaitingPerUser: number(env, 'MAX_WAITING_PER_USER', 3),
     maxJobsPerUser: number(env, 'MAX_JOBS_PER_USER', 10),
     // Disk this app must always leave free for everything else on the machine,

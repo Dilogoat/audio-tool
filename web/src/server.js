@@ -6,7 +6,7 @@ import { pipeline } from 'node:stream/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Allowlist, AuthError, beginLogin, finishLogin } from './auth.js';
 import { loadConfig } from './config.js';
-import { EXTENSIONS, InputError, parseOptions } from './options.js';
+import { EXTENSIONS, InputError, applyEdits, chaptersText, parseEdits, parseOptions, parsePublish } from './options.js';
 import { Store } from './store.js';
 import { Worker } from './worker.js';
 
@@ -22,7 +22,15 @@ const RESULTS = {
   before: ['source.before.mp3', 'audio/mpeg', null],
   peaks: ['source.peaks.json', 'application/json', null],
   report: ['source.report.json', 'application/json', '.report.json'],
+  session: ['source.audiotool.json', 'application/json', null],
+  // Captions and text that match the finished audio, after any cuts.
+  srt: ['source.polished.srt', 'application/x-subrip; charset=utf-8', '.srt'],
+  vtt: ['source.polished.vtt', 'text/vtt; charset=utf-8', '.vtt'],
+  txt: ['source.polished.txt', 'text/plain; charset=utf-8', '.txt'],
 };
+// Words from a transcription, carried into every job made from that one.
+const WORD_FILES = ['source.transcript.json', 'source.srt', 'source.vtt', 'source.transcript.txt'];
+const COVER_BYTES = 2 * 1024 ** 2;
 const SECURITY_HEADERS = {
   'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; media-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
   'X-Content-Type-Options': 'nosniff',
@@ -63,12 +71,13 @@ export function createApp(config) {
   function jobView(job) {
     const view = {
       id: job.id, name: job.name, status: job.status, bytes: job.bytes, options: JSON.parse(job.options),
+      task: job.task, parent: job.parent, lane: job.lane,
       createdAt: job.created_at, startedAt: job.started_at, finishedAt: job.finished_at, error: job.error,
       expiresAt: ['done', 'failed'].includes(job.status) ? job.expires_at : null,
       summary: job.summary ? JSON.parse(job.summary) : null,
     };
     if (job.status === 'queued') view.ahead = store.aheadOf(job);
-    if (job.status === 'running') view.stage = worker.stageOf(job.id);
+    if (job.status === 'running') Object.assign(view, worker.progressOf(job.id) ?? { stage: null });
     return view;
   }
 
@@ -101,6 +110,7 @@ export function createApp(config) {
       throw new HttpError(415, 'That file type is not supported. Use WAV, MP3, FLAC, OGG, Opus, AIFF, CAF or W64.');
     }
     const options = parseOptions(url.searchParams.get('options'));
+    if (options.transcribe && !config.whisperModel) throw new HttpError(400, 'Transcription is not available on this server.');
     const bytes = Number(req.headers['content-length']);
     if (!Number.isInteger(bytes) || bytes <= 0) throw new HttpError(411, 'The file is empty.');
     if (bytes > config.maxUploadBytes) {
@@ -112,7 +122,7 @@ export function createApp(config) {
     uploading.add(user.email);
     const id = store.createJob({
       email: user.email, name: path.basename(name, path.extname(name)), ext, status: 'uploading', options, bytes,
-      retentionMs: config.retentionMs,
+      retentionMs: config.retentionMs, lane: options.transcribe ? 'slow' : 'fast',
     });
     try {
       // Node enforces content-length, so no more than `bytes` can arrive.
@@ -128,15 +138,22 @@ export function createApp(config) {
     return id;
   }
 
-  function rerun(job, user, options) {
+  // A new job from a finished one: the same upload, new settings, and the
+  // reviewer's edits. Files it needs are hard-linked into its seed folder now,
+  // so deleting the first job later does not matter.
+  function derive(job, user, { options, task = 'polish', seed = () => {} }) {
     checkRoom(user.email, 0);
     const id = store.createJob({
       email: user.email, name: job.name, ext: job.ext, status: 'uploading', options, bytes: job.bytes,
-      retentionMs: config.retentionMs,
+      retentionMs: config.retentionMs, task, parent: job.id, lane: 'fast',
     });
     try {
+      const dir = store.jobDir(id);
       // A hard link: the same audio without using the disk twice.
-      fs.linkSync(path.join(store.jobDir(job.id), `source.${job.ext}`), path.join(store.jobDir(id), `source.${job.ext}`));
+      fs.linkSync(path.join(store.jobDir(job.id), `source.${job.ext}`), path.join(dir, `source.${job.ext}`));
+      fs.mkdirSync(path.join(dir, 'seed'));
+      const lane = seed(dir, path.join(dir, 'seed')) ?? 'fast';
+      store.setLane(id, lane);
       store.setQueued(id, job.bytes);
     } catch (error) {
       store.deleteJob(id);
@@ -144,6 +161,70 @@ export function createApp(config) {
     }
     worker.kick();
     return id;
+  }
+
+  function rerun(job, user, body) {
+    const options = parseOptions(JSON.stringify(body?.options ?? null));
+    const from = path.join(store.jobDir(job.id), 'out');
+    const sessionFile = path.join(from, 'source.audiotool.json');
+    const before = JSON.parse(job.options);
+    let session = null;
+    if (body.edits !== undefined) {
+      if (job.status !== 'done' || !fs.existsSync(sessionFile)) throw new HttpError(409, 'This file has nothing to review yet.');
+      session = JSON.parse(fs.readFileSync(sessionFile, 'utf8'));
+      options.edits = parseEdits(body.edits, session.markers.length);
+      applyEdits(session, options.edits);
+    } else if (before.edits && job.status === 'done') {
+      options.edits = before.edits; // the decisions travel in the session file
+    }
+    const hasWords = job.status === 'done' && fs.existsSync(path.join(from, WORD_FILES[0]));
+    if (hasWords) options.transcribe = true;
+    if (options.transcribe && !hasWords && !config.whisperModel) throw new HttpError(400, 'Transcription is not available on this server.');
+    return derive(job, user, {
+      options,
+      seed: (dir, seed) => {
+        if (session) fs.writeFileSync(path.join(seed, 'source.audiotool.json'), JSON.stringify(session));
+        else if (options.edits) fs.linkSync(sessionFile, path.join(seed, 'source.audiotool.json'));
+        if (hasWords) {
+          for (const name of WORD_FILES) {
+            if (fs.existsSync(path.join(from, name))) fs.linkSync(path.join(from, name), path.join(seed, name));
+          }
+          return 'fast';
+        }
+        return options.transcribe ? 'slow' : 'fast';
+      },
+    });
+  }
+
+  function publish(job, user, body) {
+    if (job.status !== 'done') throw new HttpError(409, 'This file is still being worked on');
+    const summary = JSON.parse(job.summary);
+    const details = parsePublish(body?.details ?? null, summary.durationSec - (summary.cuts?.removedSec ?? 0));
+    const options = { ...JSON.parse(job.options), publish: details };
+    if (!details.title) details.title = options.title || job.name;
+    let cover = null;
+    if (body.cover != null) {
+      if (typeof body.cover !== 'string' || body.cover.length > Math.ceil(COVER_BYTES / 3) * 4) {
+        throw new HttpError(413, 'The cover image must be 2 MB or less.');
+      }
+      cover = Buffer.from(body.cover, 'base64');
+      const jpeg = cover[0] === 0xff && cover[1] === 0xd8 && cover[2] === 0xff;
+      const png = cover.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+      if (!jpeg && !png) throw new HttpError(415, 'The cover must be a JPEG or PNG image.');
+      cover = { bytes: cover, name: jpeg ? 'cover.jpg' : 'cover.png' };
+    }
+    const from = path.join(store.jobDir(job.id), 'out');
+    return derive(job, user, {
+      options, task: 'publish',
+      seed: (dir, seed) => {
+        // Everything the finished job made, except the MP3 this one replaces.
+        for (const name of fs.readdirSync(from)) {
+          if (name !== 'source.polished.mp3') fs.linkSync(path.join(from, name), path.join(seed, name));
+        }
+        if (cover) fs.writeFileSync(path.join(dir, cover.name), cover.bytes, { mode: 0o600 });
+        if (details.chapters.length) fs.writeFileSync(path.join(dir, 'chapters.txt'), chaptersText(details.chapters));
+      },
+    });
   }
 
   async function handle(req, res) {
@@ -194,6 +275,7 @@ export function createApp(config) {
           limits: {
             uploadBytes: config.maxUploadBytes, minutes: config.maxMinutes,
             retentionHours: config.retentionMs / 3600_000, extensions: [...EXTENSIONS],
+            transcribe: Boolean(config.whisperModel), coverBytes: COVER_BYTES,
           },
         });
       }
@@ -216,7 +298,7 @@ export function createApp(config) {
       if (route === 'GET /api/jobs') return json(res, 200, store.listJobs(user.email).map(jobView));
       if (route === 'POST /api/jobs') return json(res, 201, { id: await upload(req, user, url) });
 
-      const match = url.pathname.match(/^\/api\/jobs\/([0-9a-f]{24})(?:\/(rerun|files\/([a-z0-9]+)))?$/);
+      const match = url.pathname.match(/^\/api\/jobs\/([0-9a-f]{24})(?:\/(rerun|publish|files\/([a-z0-9]+)))?$/);
       const job = match && store.getJob(match[1], user.email);
       if (!job) throw new HttpError(404, 'Not found');
       const action = match[2];
@@ -229,7 +311,10 @@ export function createApp(config) {
       }
       if (action === 'rerun' && req.method === 'POST') {
         if (!['done', 'failed'].includes(job.status)) throw new HttpError(409, 'This file is still being worked on');
-        return json(res, 201, { id: rerun(job, user, parseOptions(url.searchParams.get('options'))) });
+        return json(res, 201, { id: rerun(job, user, await readJson(req, 1024 ** 2)) });
+      }
+      if (action === 'publish' && req.method === 'POST') {
+        return json(res, 201, { id: publish(job, user, await readJson(req, 3 * 1024 ** 2)) });
       }
       const result = Object.hasOwn(RESULTS, match[3] ?? '') ? RESULTS[match[3]] : null;
       if (result && job.status === 'done' && ['GET', 'HEAD'].includes(req.method)) {
@@ -302,18 +387,24 @@ function cookies(req) {
   return out;
 }
 
-// Small JSON bodies only (invites); uploads stream separately.
-async function readJson(req) {
-  let body = '';
+// JSON bodies (invites, edits, publish details); uploads stream separately.
+async function readJson(req, max = 4096) {
+  if (!/^application\/json\b/.test(req.headers['content-type'] ?? '')) throw new HttpError(415, 'Expected JSON');
+  const chunks = [];
+  let size = 0;
   for await (const chunk of req) {
-    body += chunk;
-    if (body.length > 4096) throw new HttpError(413, 'Too much data');
+    size += chunk.length;
+    if (size > max) throw new HttpError(413, 'Too much data');
+    chunks.push(chunk);
   }
+  let body;
   try {
-    return JSON.parse(body);
+    body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
   } catch {
     throw new HttpError(400, 'Expected JSON');
   }
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, 'Expected a JSON object');
+  return body;
 }
 
 function cleanEmail(raw) {

@@ -98,6 +98,12 @@
       <label>Show <input type="text" name="artist" maxlength="200" placeholder="Optional"></label>
     </div>
 
+    <fieldset id="words" hidden>
+      <legend>Words</legend>
+      <label class="check"><input type="checkbox" name="transcribe"> Transcribe, make captions and find filler words</label>
+      <p class="hint">Slow: up to twice as long as the recording. Other files are not held up while it runs.</p>
+    </fieldset>
+
     <p class="notice" id="form-error" role="alert" hidden></p>
     <div class="send">
       <button class="btn primary" id="submit" type="submit">Polish</button>

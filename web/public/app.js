@@ -1,4 +1,7 @@
 import { Player } from './player.js';
+import { Publish } from './publish.js';
+import { Review } from './review.js';
+import { Transcript } from './transcript.js';
 import { $, SignedOut, api, clock, el, megabytes, plural, show } from './util.js';
 
 const form = $('form');
@@ -7,10 +10,13 @@ let file = null;
 let reuse = null; // a finished job whose upload is polished again
 let request = null; // the upload in progress
 let pollTimer = 0;
-const cards = new Map(); // job id -> { status, node, meta, player }
+const cards = new Map(); // job id -> { status, node, meta, player, tools }
 
 const STAGES = {
   analyze: 'Finding pauses, clicks and breaths',
+  transcribe: 'Transcribing',
+  cuts: 'Making the cuts',
+  publish: 'Writing the podcast MP3',
   preview: 'Preparing the comparison',
   measure: 'Measuring loudness',
   declip: 'Rebuilding clipped peaks',
@@ -41,7 +47,7 @@ function settings() {
     deess: on('deess'), level: on('level'), mono: on('mono'),
     denoiseDb: Number(data.get('denoiseDb')), breaths: data.get('breaths'),
     lufs: data.get('lufs') ? Number(data.get('lufs')) : null, bitrate: Number(data.get('bitrate')),
-    title: data.get('title'), artist: data.get('artist'),
+    title: data.get('title'), artist: data.get('artist'), transcribe: on('transcribe'),
   };
 }
 
@@ -77,6 +83,7 @@ function setReuse(job) {
   $('reuse-text').textContent = `Using ${job.name}, already uploaded.`;
   for (const [name, value] of Object.entries(job.options)) {
     const field = form.elements[name];
+    if (!field || field instanceof RadioNodeList) continue; // edits and podcast details are not form fields
     if (field.type === 'checkbox') field.checked = value;
     else field.value = value ?? '';
   }
@@ -117,8 +124,9 @@ form.addEventListener('submit', async (event) => {
   $('submit').disabled = true;
   try {
     if (reuse) {
-      const query = new URLSearchParams({ options: JSON.stringify(options) });
-      await api(`/api/jobs/${reuse.id}/rerun?${query}`, { method: 'POST' });
+      await api(`/api/jobs/${reuse.id}/rerun`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ options }),
+      });
       setReuse(null);
     } else {
       $('bar').value = 0;
@@ -188,13 +196,73 @@ function readings(s) {
 }
 
 function statusLine(job) {
-  if (job.status === 'queued') return job.ahead ? `Waiting, ${plural(job.ahead, 'file')} ahead` : 'Starting';
+  if (job.status === 'queued') {
+    const line = job.lane === 'slow' ? 'transcription' : 'file';
+    return job.ahead ? `Waiting, ${plural(job.ahead, line)} ahead` : 'Starting';
+  }
   if (job.status === 'running') {
-    return `${STAGES[job.stage] ?? 'Working'}, ${clock((Date.now() - job.startedAt) / 1000)} so far`;
+    const percent = job.percent != null ? ` ${job.percent}%` : '';
+    return `${STAGES[job.stage] ?? 'Working'}${percent}, ${clock((Date.now() - job.startedAt) / 1000)} so far`;
   }
   if (job.status === 'failed') return 'Not finished';
+  const s = job.summary;
   const until = new Date(job.expiresAt).toLocaleString([], { weekday: 'long', hour: 'numeric', minute: '2-digit' });
-  return `${clock(job.summary.durationSec)}, ${job.summary.channels === 2 ? 'stereo' : 'mono'}. Kept until ${until}.`;
+  const length = s.cuts?.removedSec
+    ? `${clock(s.durationSec - s.cuts.removedSec)} after cuts (was ${clock(s.durationSec)})`
+    : clock(s.durationSec);
+  return `${length}, ${s.channels === 2 ? 'stereo' : 'mono'}. Kept until ${until}.`;
+}
+
+// What sets this file apart from the upload, shown beside its name.
+function tags(job) {
+  const out = [];
+  if (job.task === 'publish') out.push('Podcast MP3');
+  if (job.options.edits) out.push('Edited');
+  if (job.summary?.words) out.push('Transcribed');
+  else if (job.options.transcribe && job.status !== 'done') out.push('Transcribing');
+  return out.length ? el('span', { className: 'tags' }, ...out.map((t) => el('span', { className: 'tag' }, t))) : null;
+}
+
+// Opens one tool under the player at a time; the button shows which.
+function tools(job, card) {
+  const open = { name: null, tool: null, button: null };
+  const message = el('p', { className: 'done', role: 'status', hidden: true });
+  const area = el('div', { className: 'tool-area' });
+  const finished = (text) => {
+    close();
+    show(message, text);
+    refresh();
+    $('results-title').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+  const make = {
+    review: () => new Review(job, card.player, { onApplied: finished }),
+    transcript: () => new Transcript(job, card.player),
+    publish: () => new Publish(job, card.player, { coverBytes: me.limits.coverBytes, onDone: finished }),
+  };
+  function close() {
+    open.tool?.close?.();
+    open.button?.setAttribute('aria-expanded', 'false');
+    area.replaceChildren();
+    Object.assign(open, { name: null, tool: null, button: null });
+  }
+  const button = (name, label) => {
+    const b = el('button', { className: 'btn', type: 'button', 'aria-expanded': 'false' }, label);
+    b.onclick = () => {
+      const again = open.name === name;
+      close();
+      show(message);
+      if (again) return;
+      Object.assign(open, { name, tool: make[name](), button: b });
+      b.setAttribute('aria-expanded', 'true');
+      area.replaceChildren(open.tool.node);
+    };
+    return b;
+  };
+  const row = el('div', { className: 'actions tools' }, button('review', 'Review edits'));
+  if (job.summary.captions) row.append(button('transcript', 'Transcript'));
+  row.append(button('publish', 'Publish'));
+  card.closeTool = close;
+  return [row, message, area];
 }
 
 // The first press asks, the second deletes.
@@ -229,7 +297,7 @@ function buildCard(job) {
   const meta = el('p', { className: 'meta' });
   const card = { status: job.status, meta, player: null };
   card.node = el('article', { className: 'panel job' },
-    el('header', {}, el('div', {}, el('h3', {}, job.name), meta), deleteButton(job)));
+    el('header', {}, el('div', {}, el('h3', {}, job.name, tags(job)), meta), deleteButton(job)));
   const again = el('button', { className: 'btn quiet', type: 'button' }, 'Polish again with other settings');
   again.onclick = () => setReuse(job);
 
@@ -241,7 +309,9 @@ function buildCard(job) {
       el('a', { className: `btn ${style}`, href: `/api/jobs/${job.id}/files/${kind}?download`, download: '' }, label);
     card.node.append(...[
       card.player.node, readings(job.summary), repairs(job.summary),
-      el('div', { className: 'actions' }, link('wav', 'Download WAV', 'primary'), link('mp3', 'Download MP3', ''), again),
+      el('div', { className: 'actions' }, link('wav', 'Download WAV', 'primary'),
+        link('mp3', job.task === 'publish' ? 'Download podcast MP3' : 'Download MP3', ''), again),
+      ...tools(job, card),
     ].filter(Boolean));
   }
   return card;
@@ -253,6 +323,7 @@ function render(jobs) {
   const ids = new Set(jobs.map((job) => job.id));
   for (const [id, card] of cards) {
     if (ids.has(id)) continue;
+    card.closeTool?.();
     card.player?.stop();
     card.node.remove();
     cards.delete(id);
@@ -261,6 +332,8 @@ function render(jobs) {
   jobs.forEach((job, index) => {
     let card = cards.get(job.id);
     if (card?.status !== job.status) {
+      card?.closeTool?.();
+      card?.player?.stop();
       card?.node.remove();
       card = buildCard(job);
       cards.set(job.id, card);
@@ -358,6 +431,7 @@ try {
   me = await api('/api/me');
   $('email').textContent = me.email;
   $('file').accept = me.limits.extensions.map((ext) => `.${ext}`).join(',');
+  $('words').hidden = !me.limits.transcribe;
   setFile(null);
   $('who').hidden = $('studio').hidden = false;
   if (me.admin) {

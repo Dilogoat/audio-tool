@@ -7,7 +7,9 @@ import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { checkClaims, seal, unseal } from '../src/auth.js';
 import { loadConfig } from '../src/config.js';
-import { InputError, engineArgs, parseOptions } from '../src/options.js';
+import { InputError, engineArgs, parseEdits, parseOptions, parsePublish } from '../src/options.js';
+import { Store } from '../src/store.js';
+import { DatabaseSync } from 'node:sqlite';
 import { createApp } from '../src/server.js';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'roomtone-web-'));
@@ -19,20 +21,46 @@ let google;
 let claims; // what "Google" says next
 
 // Posix only: a Node script as the engine. Behaviour depends on the upload.
+// It writes what it was asked into the report, so tests can read it back.
 const engine = path.join(dir, 'engine');
 fs.writeFileSync(engine, `#!${process.execPath}
 const fs = require('fs'), path = require('path');
-const [, , , input, , out] = process.argv;
+const args = process.argv.slice(2);
+const [command, input, , out] = args;
+if (command === 'publish') {
+  fs.mkdirSync(out, { recursive: true });
+  const chapters = args.includes('--chapters') ? fs.readFileSync(args[args.indexOf('--chapters') + 1], 'utf8') : null;
+  fs.writeFileSync(path.join(out, 'source.polished.mp3'), JSON.stringify({ args, chapters }));
+  return;
+}
 const body = fs.readFileSync(input, 'utf8');
 if (body.startsWith('bad')) { console.error('Failed to open audio file: nope'); process.exit(1); }
 if (body.startsWith('slow')) { setInterval(() => {}, 1000); return; }
 console.log('@stage denoise');
+const file = (name) => path.join(out, name);
+const seeded = fs.existsSync(file('source.audiotool.json')) ? JSON.parse(fs.readFileSync(file('source.audiotool.json'), 'utf8')) : null;
+const hadWords = fs.existsSync(file('source.transcript.json'));
+if (args.includes('--transcribe')) {
+  console.log('@stage transcribe');
+  console.log('2026-01-01 [INFO] x.wav: transcribing 50%');
+  fs.writeFileSync(file('source.transcript.json'), '{"segments":[]}');
+}
+const words = fs.existsSync(file('source.transcript.json'));
+if (words) fs.writeFileSync(file('source.polished.srt'), '1\\n00:00:00,000 --> 00:00:01,000\\nHello\\n');
+const markers = ['pause', 'breath', 'pause'].map((type, i) => ({ type, start_sec: i * 10, end_sec: i * 10 + 2, decision: seeded?.markers[i]?.decision ?? 'pending' }));
+fs.writeFileSync(file('source.audiotool.json'), JSON.stringify({ version: 1, markers }));
+fs.writeFileSync(file('source.edited.wav'), 'cut copy');
 const l = { integrated_lufs: -20, true_peak_dbtp: -3, loudness_range_lu: 5 };
-fs.writeFileSync(path.join(out, 'source.report.json'), JSON.stringify({ duration_sec: 60, sample_rate: 44100, counts: {},
-  env: Object.keys(process.env), polish: { channels: 2, loudness_before: l, loudness_after: l, stages_run: [], clipping: { repaired: 0 },
-  hum: { detected: false }, plosives_suppressed: 0, clicks: { repaired: 0 }, noise_floor_dbfs: { before: -60, after: -70 }, breaths_filled_with_room_tone: 0 } }));
-fs.writeFileSync(path.join(out, 'source.polished.mp3'), '0123456789');
+fs.writeFileSync(file('source.report.json'), JSON.stringify({ duration_sec: 60, sample_rate: 44100, counts: {},
+  env: Object.keys(process.env), args, seeded, hadWords, transcript: words ? { word_count: 3 } : undefined,
+  polish: { channels: 2, loudness_before: l, loudness_after: l, stages_run: [], clipping: { repaired: 0 },
+  hum: { detected: false }, plosives_suppressed: 0, clicks: { repaired: 0 }, noise_floor_dbfs: { before: -60, after: -70 }, breaths_filled_with_room_tone: 0,
+  cuts: { regions: 1, removed_sec: 10.12345, removed: [[1.23456, 11.35801]] } } }));
+fs.writeFileSync(file('source.polished.mp3'), '0123456789');
+fs.writeFileSync(file('source.polished.wav'), 'wav');
 `, { mode: 0o755 });
+const model = path.join(dir, 'model.bin');
+fs.writeFileSync(model, 'weights');
 
 before(async () => {
   google = http.createServer((req, res) => {
@@ -44,6 +72,7 @@ before(async () => {
     PUBLIC_URL: 'http://localhost:1', GOOGLE_CLIENT_ID: 'client', GOOGLE_CLIENT_SECRET: 'secret',
     DATA_DIR: path.join(dir, 'data'), ALLOWED_EMAILS_FILE: allowlist, ENGINE_PATH: engine,
     ADMIN_EMAILS: 'Owner@Example.com', MAX_UPLOAD_MB: '1', MIN_FREE_GB: '0.001', SCRATCH_GB: '0.1',
+    WHISPER_MODEL: model, MAX_JOBS_PER_USER: '20',
   });
   config.port = 0;
   config.host = '127.0.0.1';
@@ -59,6 +88,12 @@ after(() => {
 
 const call = (url, { cookie, ...init } = {}) =>
   fetch(base + url, { redirect: 'manual', ...init, headers: { origin: 'http://localhost:1', ...(cookie && { cookie }), ...init.headers } });
+const post = (url, cookie, body, headers = {}) =>
+  call(url, { method: 'POST', cookie, body: JSON.stringify(body), headers: { 'content-type': 'application/json', ...headers } });
+const files = (cookie, id, kind) => call(`/api/jobs/${id}/files/${kind}`, { cookie });
+async function clear(cookie) {
+  for (const job of await (await call('/api/jobs', { cookie })).json()) await call(`/api/jobs/${job.id}`, { method: 'DELETE', cookie });
+}
 
 async function signIn(email, change = {}) {
   const start = await call('/auth/google/login');
@@ -119,7 +154,7 @@ test('owners invite and remove people; nobody else can', async () => {
   const ada = (await signIn('ada@example.com')).session;
   assert.equal((await (await call('/api/me', { cookie: owner })).json()).admin, true);
   assert.equal((await (await call('/api/me', { cookie: ada })).json()).admin, false);
-  const invite = (cookie, email) => call('/api/invites', { method: 'POST', cookie, body: JSON.stringify({ email }) });
+  const invite = (cookie, email) => post('/api/invites', cookie, { email });
 
   assert.equal((await invite(ada, 'carol@example.com')).status, 403);
   assert.equal((await call('/api/invites', { cookie: ada })).status, 403);
@@ -129,8 +164,10 @@ test('owners invite and remove people; nobody else can', async () => {
   assert.equal((await invite(owner, 'carol@example.com')).status, 409);
   assert.equal((await invite(owner, 'owner@example.com')).status, 409);
   for (const bad of ['', 'carol', 'a@b', 'a b@c.com', 'x'.repeat(250) + '@e.com']) assert.equal((await invite(owner, bad)).status, 400, bad);
-  assert.equal((await call('/api/invites', { method: 'POST', cookie: owner, body: '{' })).status, 400);
-  assert.equal((await call('/api/invites', { method: 'POST', cookie: owner, body: JSON.stringify({ email: 'z@e.com' }), headers: { origin: 'https://evil.example' } })).status, 403);
+  assert.equal((await call('/api/invites', { method: 'POST', cookie: owner, body: '{', headers: { 'content-type': 'application/json' } })).status, 400);
+  // A plain form post from another page cannot send JSON.
+  assert.equal((await call('/api/invites', { method: 'POST', cookie: owner, body: '{"email":"z@e.com"}' })).status, 415);
+  assert.equal((await post('/api/invites', owner, { email: 'z@e.com' }, { origin: 'https://evil.example' })).status, 403);
 
   const list = await (await call('/api/invites', { cookie: owner })).json();
   assert.deepEqual(list.owners, ['owner@example.com']);
@@ -188,7 +225,7 @@ test('a file goes through, and only its owner can reach it', async () => {
   assert.deepEqual(await (await call('/api/jobs', { cookie: bob })).json(), []);
 
   // Run the same upload again, then delete the original: the copy survives.
-  const again = await call(`/api/jobs/${id}/rerun?options=${encodeURIComponent(JSON.stringify(OPTIONS))}`, { method: 'POST', cookie: ada });
+  const again = await post(`/api/jobs/${id}/rerun`, ada, { options: OPTIONS });
   const second = (await again.json()).id;
   assert.equal((await settled(ada, second)).status, 'done');
   assert.equal((await call(`/api/jobs/${id}`, { method: 'DELETE', cookie: ada })).status, 204);
@@ -225,11 +262,7 @@ test('one file runs at a time, the rest wait in line', async () => {
   await call(`/api/jobs/${ids[0]}`, { method: 'DELETE', cookie: ada });
   for (let i = 0; i < 100 && (await look(ada, ids[1])).status !== 'running'; i++) await new Promise((r) => setTimeout(r, 20));
   assert.equal((await look(ada, ids[1])).status, 'running');
-  for (const cookie of [ada, bob]) {
-    for (const job of await (await call('/api/jobs', { cookie })).json()) {
-      await call(`/api/jobs/${job.id}`, { method: 'DELETE', cookie });
-    }
-  }
+  for (const cookie of [ada, bob]) await clear(cookie);
 });
 
 test('writes from other sites are refused', async () => {
@@ -288,4 +321,155 @@ test('unsafe configuration does not start', () => {
   assert.throws(() => loadConfig({ ...google, PUBLIC_URL: 'http://audio-tool.sytes.net' }), /https/);
   assert.throws(() => loadConfig({ DEV_LOGIN_EMAIL: 'a@b.c', PUBLIC_URL: 'https://audio-tool.sytes.net' }), /localhost/);
   assert.throws(() => loadConfig({ DEV_LOGIN_EMAIL: 'a@b.c', NODE_ENV: 'production' }), /localhost/);
+});
+
+test('transcription runs in its own lane and never holds up a polish', async () => {
+  const ada = (await signIn('ada@example.com')).session;
+  const long = (await (await submit(ada, 'slow', 'long.wav', { ...OPTIONS, transcribe: true })).json()).id;
+  const quick = (await (await submit(ada, 'ok', 'quick.wav')).json()).id;
+  const job = await settled(ada, quick);
+  assert.equal(job.status, 'done');
+  assert.equal(job.lane, 'fast');
+  const waiting = await (await call(`/api/jobs/${long}`, { cookie: ada })).json();
+  assert.equal(waiting.status, 'running');
+  assert.equal(waiting.lane, 'slow');
+  const report = await (await files(ada, quick, 'report')).json();
+  assert.ok(!report.args.includes('--transcribe'));
+  assert.ok(!report.env.includes('AUDIO_TOOL_WHISPER_MODEL'), 'only transcription gets the model');
+  await clear(ada);
+});
+
+test('a transcribed file gets captions that match the edited audio', async () => {
+  const ada = (await signIn('ada@example.com')).session;
+  const { id } = await (await submit(ada, 'ok', 'talk.wav', { ...OPTIONS, transcribe: true })).json();
+  const job = await settled(ada, id);
+  assert.equal(job.status, 'done');
+  assert.equal(job.summary.words, 3);
+  assert.equal(job.summary.captions, true);
+  assert.deepEqual(job.summary.cuts, { regions: 1, removedSec: 10.12345, removed: [[1.235, 11.358]] });
+  const report = await (await files(ada, id, 'report')).json();
+  const at = report.args.indexOf('--transcribe');
+  assert.deepEqual(report.args.slice(at, at + 4), ['--transcribe', '--fillers', '--threads', report.args[at + 3]]);
+  assert.ok(report.env.includes('AUDIO_TOOL_WHISPER_MODEL'));
+  const srt = await call(`/api/jobs/${id}/files/srt?download`, { cookie: ada });
+  assert.equal(srt.status, 200);
+  assert.match(srt.headers.get('content-disposition'), /filename="talk\.srt"/);
+  assert.match(await srt.text(), /Hello/);
+  assert.ok(!fs.existsSync(path.join(app.store.jobDir(id), 'out', 'source.edited.wav')), 'the unused cut copy is removed');
+
+  // A file that was not transcribed has no captions.
+  const plain = await submit(ada, 'ok', 'b.wav', OPTIONS);
+  const plainId = (await plain.json()).id;
+  assert.equal((await settled(ada, plainId)).summary.captions, false);
+  assert.equal((await files(ada, plainId, 'srt')).status, 404);
+  await clear(ada);
+});
+
+test('review edits become decisions and flags, and carry into later runs', async () => {
+  const ada = (await signIn('ada@example.com')).session;
+  const { id } = await (await submit(ada, 'ok', 'talk.wav', { ...OPTIONS, transcribe: true })).json();
+  await settled(ada, id);
+  const session = await (await files(ada, id, 'session')).json();
+  assert.equal(session.markers.length, 3);
+
+  for (const edits of [{ cut: [3] }, { keep: [1], cut: [1] }, { rules: { pause: 'shorten' } }, { cut: [0.5] }, []]) {
+    assert.equal((await post(`/api/jobs/${id}/rerun`, ada, { options: OPTIONS, edits })).status, 400, JSON.stringify(edits));
+  }
+  // Pauses go, but the second one stays; the breath goes on its own.
+  const edits = { rules: { pause: 'cut' }, pauseKeep: 0.25, keep: [2], cut: [1] };
+  const response = await post(`/api/jobs/${id}/rerun`, ada, { options: OPTIONS, edits });
+  assert.equal(response.status, 201);
+  const child = (await response.json()).id;
+  const done = await settled(ada, child);
+  assert.equal(done.lane, 'fast', 'the transcript is reused, so no slow lane');
+  assert.equal(done.parent, id);
+  assert.equal(done.options.transcribe, true);
+  const report = await (await files(ada, child, 'report')).json();
+  assert.ok(report.hadWords);
+  assert.ok(!report.args.includes('--transcribe'), 'words are reused, not transcribed again');
+  assert.ok(report.args.includes('--fillers'));
+  const flag = (name) => report.args[report.args.indexOf(name) + 1];
+  assert.equal(flag('--cut'), 'pauses');
+  assert.equal(flag('--pause-keep'), '0.25');
+  assert.ok(report.args.includes('--cut-accepted'));
+  assert.deepEqual(report.seeded.markers.map((m) => m.decision), ['pending', 'accepted', 'rejected']);
+
+  // Polishing the edited file again keeps the edits without sending them.
+  const again = (await (await post(`/api/jobs/${child}/rerun`, ada, { options: { ...OPTIONS, lufs: -19 } })).json()).id;
+  const third = await (await files(ada, (await settled(ada, again)).id, 'report')).json();
+  assert.equal(third.args[third.args.indexOf('--cut') + 1], 'pauses');
+  assert.equal(third.args[third.args.indexOf('--normalize') + 1], '-19');
+  assert.deepEqual(third.seeded.markers.map((m) => m.decision), ['pending', 'accepted', 'rejected']);
+  await clear(ada);
+});
+
+test('publishing adds tags, chapters and cover to a new MP3', async () => {
+  const ada = (await signIn('ada@example.com')).session;
+  const { id } = await (await submit(ada, 'ok', 'ep.wav', { ...OPTIONS, transcribe: true })).json();
+  await settled(ada, id);
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(20)]).toString('base64');
+  const details = { title: 'Episode 12', album: 'The Show', artist: 'Ada', year: '2026', chapters: '0:00 Intro\n0:30 <b>Middle</b>' };
+
+  assert.equal((await post(`/api/jobs/${id}/publish`, ada, { details: { ...details, chapters: '0:55 Too late' } })).status, 400,
+    'the edited audio is under 50 seconds long');
+  assert.equal((await post(`/api/jobs/${id}/publish`, ada, { details: { ...details, year: '26' } })).status, 400);
+  assert.equal((await post(`/api/jobs/${id}/publish`, ada, { details, cover: Buffer.from('<svg/>').toString('base64') })).status, 415);
+  assert.equal((await post(`/api/jobs/${id}/publish`, ada, { details, cover: 'A'.repeat(3_000_000) })).status, 413);
+
+  const response = await post(`/api/jobs/${id}/publish`, ada, { details, cover: png });
+  assert.equal(response.status, 201);
+  const pub = (await response.json()).id;
+  const job = await settled(ada, pub);
+  assert.equal(job.status, 'done');
+  assert.equal(job.task, 'publish');
+  const mp3 = await (await files(ada, pub, 'mp3')).json();
+  const flag = (name) => mp3.args[mp3.args.indexOf(name) + 1];
+  assert.equal(mp3.args[0], 'publish');
+  assert.equal(flag('--title'), 'Episode 12');
+  assert.equal(flag('--album'), 'The Show');
+  assert.equal(flag('--year'), '2026');
+  assert.match(flag('--cover'), /cover\.png$/);
+  assert.equal(mp3.chapters, '00:00:00.000 Intro\n00:00:30.000 bMiddle/b\n');
+  // Everything else comes along: captions, report, the uploaded source.
+  assert.match(await (await files(ada, pub, 'srt')).text(), /Hello/);
+  assert.equal(job.summary.words, 3);
+  await clear(ada);
+});
+
+test('an existing database gains the new columns', () => {
+  const old = fs.mkdtempSync(path.join(os.tmpdir(), 'roomtone-old-'));
+  const db = new DatabaseSync(path.join(old, 'roomtone.db'));
+  db.exec(`CREATE TABLE jobs (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, email TEXT NOT NULL, name TEXT NOT NULL, ext TEXT NOT NULL,
+    status TEXT NOT NULL, options TEXT NOT NULL, bytes INTEGER NOT NULL, error TEXT, summary TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, started_at INTEGER, finished_at INTEGER, expires_at INTEGER NOT NULL);
+    INSERT INTO jobs VALUES ('a', 1, 'z', 'n', 'wav', 'queued', '{}', 1, NULL, NULL, 0, 1, NULL, NULL, 9e15);`);
+  db.close();
+  const store = new Store(old);
+  const job = store.getJob('a', 'z');
+  assert.equal(job.lane, 'fast');
+  assert.equal(job.task, 'polish');
+  assert.equal(store.nextQueued('fast').id, 'a');
+  assert.equal(store.nextQueued('slow'), undefined);
+  store.close();
+  new Store(old).close(); // and opening it again changes nothing
+  fs.rmSync(old, { recursive: true, force: true });
+});
+
+test('edits and podcast details only take known values', () => {
+  assert.deepEqual(parseEdits({ rules: { breath: 'cut' }, cut: [2, 0, 2] }, 3),
+    { rules: { pause: 'keep', breath: 'cut', click: 'keep', filler: 'keep', repeat: 'keep' }, pauseKeep: 0.5, keep: [], cut: [0, 2] });
+  for (const bad of [{ pauseKeep: 3 }, { rules: { speech: 'cut' } }, { keep: 'all' }]) {
+    // Unknown rule names are ignored; values are checked.
+    if (bad.rules) assert.equal(parseEdits(bad, 1).rules.pause, 'keep');
+    else assert.throws(() => parseEdits(bad, 1), InputError, JSON.stringify(bad));
+  }
+  const details = parsePublish({ chapters: '1:02:03.5 Deep\n\n12:30' }, 4000);
+  assert.deepEqual(details.chapters, [{ at: 750, title: '' }, { at: 3723.5, title: 'Deep' }]);
+  for (const chapters of ['Intro', '0:61 x', '1:60:00 x', '99:00:00 x']) {
+    assert.throws(() => parsePublish({ chapters }, 4000), InputError, chapters);
+  }
+  const args = engineArgs('in.wav', 'out', parseOptions('{"level":true}'), { maxMinutes: 60 }, 'ep',
+    { edits: parseEdits({ rules: { breath: 'cut', pause: 'cut' } }, 0) });
+  assert.equal(args[args.indexOf('--cut') + 1], 'pauses,breaths');
+  assert.ok(!args.includes('--cut-accepted'));
 });

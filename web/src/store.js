@@ -26,6 +26,16 @@ export class Store {
       CREATE TABLE IF NOT EXISTS invites (
         email TEXT PRIMARY KEY, invited_by TEXT NOT NULL, created_at INTEGER NOT NULL);
     `);
+    // Columns added after the first release; the live database already exists.
+    const columns = new Set(this.db.prepare('PRAGMA table_info(jobs)').all().map((c) => c.name));
+    const added = {
+      task: "TEXT NOT NULL DEFAULT 'polish'", // polish | publish
+      parent: 'TEXT', // the job this one was made from
+      lane: "TEXT NOT NULL DEFAULT 'fast'", // fast | slow (transcription)
+    };
+    for (const [name, type] of Object.entries(added)) {
+      if (!columns.has(name)) this.db.exec(`ALTER TABLE jobs ADD COLUMN ${name} ${type}`);
+    }
   }
 
   // Sessions: the cookie holds a random token, the database only its hash.
@@ -63,13 +73,16 @@ export class Store {
   jobDir(id) {
     return path.join(this.jobsDir, id);
   }
-  createJob({ email, name, ext, status, options, bytes, retentionMs, now = Date.now() }) {
+  createJob({ email, name, ext, status, options, bytes, retentionMs, task = 'polish', parent = null, lane = 'fast', now = Date.now() }) {
     const id = randomBytes(12).toString('hex');
     fs.mkdirSync(this.jobDir(id));
-    this.db.prepare(`INSERT INTO jobs (id, seq, email, name, ext, status, options, bytes, created_at, expires_at)
-      VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM jobs), ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(id, email, name, ext, status, JSON.stringify(options), bytes, now, now + retentionMs);
+    this.db.prepare(`INSERT INTO jobs (id, seq, email, name, ext, status, options, bytes, created_at, expires_at, task, parent, lane)
+      VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM jobs), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(id, email, name, ext, status, JSON.stringify(options), bytes, now, now + retentionMs, task, parent, lane);
     return id;
+  }
+  setLane(id, lane) {
+    this.db.prepare('UPDATE jobs SET lane = ? WHERE id = ?').run(lane, id);
   }
   // Only the owner can look a job up; anyone else gets "not found".
   getJob(id, email) {
@@ -82,12 +95,13 @@ export class Store {
     const marks = statuses.map(() => '?').join(',');
     return this.db.prepare(`SELECT COUNT(*) AS n FROM jobs WHERE email = ? AND status IN (${marks})`).get(email, ...statuses).n;
   }
-  // Jobs that run before this one, the running one included.
+  // Jobs in the same lane that run before this one, the running one included.
   aheadOf(job) {
-    return this.db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE status = 'running' OR (status = 'queued' AND seq < ?)").get(job.seq).n;
+    return this.db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE lane = ? AND (status = 'running' OR (status = 'queued' AND seq < ?))")
+      .get(job.lane, job.seq).n;
   }
-  nextQueued() {
-    return this.db.prepare("SELECT * FROM jobs WHERE status = 'queued' ORDER BY seq LIMIT 1").get();
+  nextQueued(lane) {
+    return this.db.prepare("SELECT * FROM jobs WHERE status = 'queued' AND lane = ? ORDER BY seq LIMIT 1").get(lane);
   }
   setQueued(id, bytes) {
     this.db.prepare("UPDATE jobs SET status = 'queued', bytes = ? WHERE id = ?").run(bytes, id);
