@@ -23,23 +23,32 @@
 	root * /srv/site/current
 	encode zstd gzip
 
-	# The old print overview was folded into the landing page.
-	redir /audio-tool-overview.html / 301
+	# roomtone studio (web app): its own container, which sets its own security headers.
+	# If it is down these paths return 502; the website keeps working.
+	@app path /app /app/* /api/* /auth/*
+	handle @app {
+		reverse_proxy roomtone-app:8080
+	}
 
-	import security_headers
+	handle {
+		# The old print overview was folded into the landing page.
+		redir /audio-tool-overview.html / 301
 
-	# Cache policy. /assets/* is long-lived and immutable: HTML references CSS/SVG/PNG there with a
-	# ?v=N query, so bump N when one of those files changes. Font file names are version-stable.
-	@assets path /assets/*
-	header @assets Cache-Control "public, max-age=31536000, immutable"
+		import security_headers
 
-	@icons path /favicon.ico /favicon.svg /apple-touch-icon.png /icon-192.png /icon-512.png /icon-maskable-512.png /site.webmanifest /robots.txt /sitemap.xml
-	header @icons Cache-Control "public, max-age=86400"
+		# Cache policy. /assets/* is long-lived and immutable: HTML references CSS/SVG/PNG there with a
+		# ?v=N query, so bump N when one of those files changes. Font file names are version-stable.
+		@assets path /assets/*
+		header @assets Cache-Control "public, max-age=31536000, immutable"
 
-	@html path / *.html /release.txt
-	header @html Cache-Control "no-cache"
+		@icons path /favicon.ico /favicon.svg /apple-touch-icon.png /icon-192.png /icon-512.png /icon-maskable-512.png /site.webmanifest /robots.txt /sitemap.xml
+		header @icons Cache-Control "public, max-age=86400"
 
-	file_server
+		@html path / *.html /release.txt
+		header @html Cache-Control "no-cache"
+
+		file_server
+	}
 
 	handle_errors {
 		@404 expression {err.status_code} == 404
