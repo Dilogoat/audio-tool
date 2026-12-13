@@ -1,0 +1,79 @@
+name: Deploy site (audio-tool.sytes.net)
+
+# Deploys docs/ to the Hetzner server with deploy/deploy.sh (same path as a manual deploy).
+# Safe when unconfigured: without the secrets below the job logs a notice and succeeds.
+#
+# Secrets: DEPLOY_HOST, DEPLOY_USER, DEPLOY_SSH_KEY (private key, OpenSSH format)
+# Optional: DEPLOY_KNOWN_HOSTS (output of `ssh-keyscan -t ed25519 <host>`; recommended,
+#           otherwise the host key is trusted on first use), DEPLOY_PORT (default 22)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "docs/**"
+      - "deploy/**"
+      - ".github/workflows/deploy-site.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-site
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+      DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+      DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+      DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+    steps:
+      - name: Check deploy secrets
+        id: check
+        run: |
+          if [ -n "$DEPLOY_HOST" ] && [ -n "$DEPLOY_USER" ] && [ -n "$DEPLOY_SSH_KEY" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::DEPLOY_HOST / DEPLOY_USER / DEPLOY_SSH_KEY not set; skipping site deploy."
+          fi
+
+      - name: Checkout
+        if: steps.check.outputs.ready == 'true'
+        uses: actions/checkout@v7
+
+      - name: Configure SSH
+        if: steps.check.outputs.ready == 'true'
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          if [ -n "$DEPLOY_KNOWN_HOSTS" ]; then
+            printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          else
+            echo "::warning::DEPLOY_KNOWN_HOSTS not set; trusting the host key on first use."
+            ssh-keyscan -p "${DEPLOY_PORT:-22}" -t ed25519,ecdsa,rsa "$DEPLOY_HOST" > ~/.ssh/known_hosts
+          fi
+          chmod 600 ~/.ssh/known_hosts
+
+      - name: Deploy
+        if: steps.check.outputs.ready == 'true'
+        run: |
+          rc=0
+          bash deploy/deploy.sh --host "$DEPLOY_HOST" --user "$DEPLOY_USER" \
+            --key ~/.ssh/deploy_key --port "${DEPLOY_PORT:-22}" || rc=$?
+          if [ "$rc" -eq 2 ]; then
+            echo "::warning::Release is live behind the proxy, but https://audio-tool.sytes.net/ did not serve it (DNS / front proxy?)."
+            exit 0
+          fi
+          exit "$rc"
+
+      - name: Clean up key
+        if: always() && steps.check.outputs.ready == 'true'
+        run: rm -f ~/.ssh/deploy_key

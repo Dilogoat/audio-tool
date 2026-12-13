@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <title>roomtone - Split take (40 px cut)</title>
+  <rect x="1" y="1" width="62" height="62" rx="14" fill="#182025" stroke="#2B363C" stroke-width="2"/>
+  <path d="M9 32 L12 24 L14 39 L16 15 L20 15 L22 47 L24 17 L28 17 L30 37 L32 32" fill="none" stroke="#FF7A5C" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M32 32 C35 25 37 25 40 32 S45 39 48 32 S53 27 55 32" fill="none" stroke="#4FD1E0" stroke-width="4" stroke-linecap="round"/>
+</svg>

@@ -34,6 +34,7 @@ json config_to_json(const PipelineConfig& c) {
           {"pause_weight", c.score.pause_weight},
           {"frame_duration_sec", c.score.frame_duration_sec}}},
         {"clean", {{"attenuation", c.clean.attenuation}, {"ramp_ms", c.clean.ramp_ms}}},
+        {"polish", c.polish.to_json()},
     };
 }
 
@@ -98,6 +99,9 @@ PipelineConfig PipelineConfig::from_json(const nlohmann::json& root) {
         read_into(cl, "ramp_ms", c.clean.ramp_ms);
         // "speech_floor_db" from older presets was never used; it is ignored.
     }
+    if (root.contains("polish")) {
+        c.polish = PolishConfig::from_json(root.at("polish"));
+    }
 
     return c;
 }
@@ -138,21 +142,11 @@ PipelineResult Pipeline::analyze(const AudioData& audio, bool produce_cleaned) c
     // exports, labels and the GUI list read in time order.
     result.markers.sort_by_time();
 
-    for (const auto& m : result.markers.all()) {
-        switch (m.type) {
-            case MarkerType::Pause:
-                ++result.pause_count;
-                break;
-            case MarkerType::Click:
-                ++result.click_count;
-                break;
-            case MarkerType::Breath:
-                ++result.breath_count;
-                break;
-            default:
-                break;
-        }
-    }
+    update_marker_counts(result);
+
+    result.loudness = measure_loudness(audio.samples, audio.sample_rate);
+    result.clipping = detect_clipping(audio.samples, audio.sample_rate, config_.polish.declip_cfg.min_run,
+                                      config_.polish.declip_cfg.level_fraction);
 
     CompositeScore scorer(config_.score);
     result.scores = scorer.compute(result.markers.all(), result.duration_sec);
@@ -169,8 +163,35 @@ PipelineResult Pipeline::analyze(const AudioData& audio, bool produce_cleaned) c
     return result;
 }
 
+void update_marker_counts(PipelineResult& result) {
+    result.pause_count = result.click_count = result.breath_count = 0;
+    result.filler_count = result.repeat_count = 0;
+    for (const auto& m : result.markers.all()) {
+        switch (m.type) {
+            case MarkerType::Pause:
+                ++result.pause_count;
+                break;
+            case MarkerType::Click:
+                ++result.click_count;
+                break;
+            case MarkerType::Breath:
+                ++result.breath_count;
+                break;
+            case MarkerType::Filler:
+                ++result.filler_count;
+                break;
+            case MarkerType::Repeat:
+                ++result.repeat_count;
+                break;
+            case MarkerType::Speech:
+                break;
+        }
+    }
+}
+
 void save_report_json(const std::string& path, const std::string& input_path,
-                      const PipelineResult& result) {
+                      const PipelineResult& result, const nlohmann::json& polish,
+                      const nlohmann::json& transcript) {
     json root{
         {"input", input_path},
         {"sample_rate", result.sample_rate},
@@ -180,19 +201,39 @@ void save_report_json(const std::string& path, const std::string& input_path,
          {{"pause", result.pause_count},
           {"click", result.click_count},
           {"breath", result.breath_count},
+          {"filler", result.filler_count},
+          {"repeat", result.repeat_count},
           {"total", static_cast<int>(result.markers.all().size())}}},
         {"peak_composite_score", result.peak_score},
         {"cleaned_produced", result.cleaned_produced},
+        {"loudness",
+         {{"integrated_lufs", result.loudness.integrated_lufs},
+          {"loudness_range_lu", result.loudness.loudness_range_lu},
+          {"sample_peak_dbfs", result.loudness.sample_peak_dbfs},
+          {"true_peak_dbtp", result.loudness.true_peak_dbtp}}},
+        {"clipping",
+         {{"regions", result.clipping.regions.size()},
+          {"clipped_percent", result.clipping.clipped_percent}}},
     };
+    if (!polish.is_null()) {
+        root["polish"] = polish;
+    }
+    if (!transcript.is_null()) {
+        root["transcript"] = transcript;
+    }
 
     json markers = json::array();
     for (const auto& m : result.markers.all()) {
-        markers.push_back({
+        json item{
             {"type", marker_type_to_string(m.type)},
             {"start_sec", m.start_sec},
             {"end_sec", m.end_sec},
             {"score", m.score},
-        });
+        };
+        if (!m.label.empty()) {
+            item["label"] = m.label;
+        }
+        markers.push_back(std::move(item));
     }
     root["markers"] = std::move(markers);
 
@@ -200,7 +241,7 @@ void save_report_json(const std::string& path, const std::string& input_path,
     if (!out) {
         throw std::runtime_error("Failed to write report: " + path);
     }
-    out << root.dump(2);
+    out << root.dump(2, ' ', false, json::error_handler_t::replace);
 }
 
 }  // namespace audio_core

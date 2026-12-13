@@ -20,6 +20,10 @@ std::string marker_type_to_string(MarkerType type) {
             return "breath";
         case MarkerType::Speech:
             return "speech";
+        case MarkerType::Filler:
+            return "filler";
+        case MarkerType::Repeat:
+            return "repeat";
     }
     return "unknown";
 }
@@ -28,7 +32,14 @@ MarkerType marker_type_from_string(const std::string& name) {
     if (name == "pause") return MarkerType::Pause;
     if (name == "click") return MarkerType::Click;
     if (name == "breath") return MarkerType::Breath;
+    if (name == "filler") return MarkerType::Filler;
+    if (name == "repeat") return MarkerType::Repeat;
     return MarkerType::Speech;
+}
+
+bool is_known_marker_type(const std::string& name) {
+    return name == "pause" || name == "click" || name == "breath" || name == "speech" || name == "filler" ||
+           name == "repeat";
 }
 
 void Markers::add(Marker marker) { markers_.push_back(std::move(marker)); }
@@ -58,19 +69,23 @@ void Markers::save_json(const std::string& path) const {
     nlohmann::json root;
     root["markers"] = nlohmann::json::array();
     for (const auto& m : markers_) {
-        root["markers"].push_back({
+        nlohmann::json item{
             {"type", marker_type_to_string(m.type)},
             {"start_sec", m.start_sec},
             {"end_sec", m.end_sec},
             {"score", m.score},
-        });
+        };
+        if (!m.label.empty()) {
+            item["label"] = m.label;
+        }
+        root["markers"].push_back(std::move(item));
     }
 
     std::ofstream out(path);
     if (!out) {
         throw std::runtime_error("Failed to write markers JSON");
     }
-    out << root.dump(2);
+    out << root.dump(2, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
 void Markers::save_audacity_labels(const std::string& path) const {
@@ -83,7 +98,11 @@ void Markers::save_audacity_labels(const std::string& path) const {
     out.imbue(std::locale::classic());
     out << std::fixed << std::setprecision(6);
     for (const auto& m : markers_) {
-        out << m.start_sec << '\t' << m.end_sec << '\t' << marker_type_to_string(m.type) << '\n';
+        out << m.start_sec << '\t' << m.end_sec << '\t' << marker_type_to_string(m.type);
+        if (!m.label.empty()) {
+            out << ": " << m.label;  // "filler: um"
+        }
+        out << '\n';
     }
 }
 
@@ -101,6 +120,7 @@ std::vector<Marker> Markers::load_json(const std::string& path) {
         m.start_sec = item.at("start_sec").get<double>();
         m.end_sec = item.at("end_sec").get<double>();
         m.score = item.value("score", 0.0);
+        m.label = item.value("label", "");
         markers.push_back(m);
     }
     return markers;

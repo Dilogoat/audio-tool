@@ -96,13 +96,30 @@ const char* resolve_color(MarkerType type) {
             return "ResolveColorRed";
         case MarkerType::Breath:
             return "ResolveColorYellow";
-        default:
+        case MarkerType::Filler:
+            return "ResolveColorPurple";
+        case MarkerType::Repeat:
+            return "ResolveColorPink";
+        case MarkerType::Speech:
             return "ResolveColorGreen";
     }
+    return "ResolveColorGreen";
 }
 
+// "filler_3: um". The optional detail is reduced to characters that are safe
+// unquoted in every sidecar (CSV/TSV fields, EDL lines, XML text).
 std::string marker_label(const Marker& m, int index) {
-    return marker_type_to_string(m.type) + '_' + std::to_string(index + 1);
+    std::string out = marker_type_to_string(m.type) + '_' + std::to_string(index + 1);
+    if (!m.label.empty()) {
+        std::string detail;
+        for (const char c : m.label) {
+            const bool unsafe = c == ',' || c == '"' || c == '\t' || c == '\n' || c == '\r' || c == '<' ||
+                                c == '>' || c == '&' || c == '|';
+            detail += unsafe ? ' ' : c;
+        }
+        out += ": " + detail;
+    }
+    return out;
 }
 
 void write_or_throw(const std::string& path, const std::string& body) {

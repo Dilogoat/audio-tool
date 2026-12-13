@@ -1,0 +1,38 @@
+# roomtone studio (web app). Lives at /opt/roomtone/app/docker-compose.yml; managed by deploy/deploy-app.ps1.
+# Joins the network the website stack owns; the website's Caddy proxies /app, /api and /auth here.
+# Limits keep a long job from crowding out the other sites on the server.
+name: roomtone-app
+
+services:
+  roomtone-app:
+    image: roomtone-app:${APP_TAG:?set APP_TAG}
+    container_name: roomtone-app
+    restart: unless-stopped
+    env_file: ./app.env
+    environment:
+      NODE_ENV: production
+    volumes:
+      - ./data:/data
+    networks:
+      - roomtone_edge
+    cpus: 2
+    mem_limit: 1536m
+    memswap_limit: 1536m
+    pids_limit: 128
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    init: true
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+networks:
+  roomtone_edge:
+    external: true
