@@ -172,7 +172,7 @@ nlohmann::json PolishReport::to_json() const {
         {"noise_floor_dbfs", {{"before", noise_floor_before_dbfs}, {"after", noise_floor_after_dbfs}}},
         {"sibilance_events", sibilance_events},
         {"breaths_filled_with_room_tone", breaths_filled},
-        {"cuts", {{"regions", regions_cut}, {"removed_sec", removed_sec}}},
+        {"cuts", {{"regions", regions_cut}, {"removed_sec", removed_sec}, {"removed", removed}}},
         {"leveler_gain_db", {{"min", leveler_min_gain_db}, {"max", leveler_max_gain_db}}},
         {"loudness_before", loudness_to_json(loudness_before)},
         {"loudness_after", loudness_to_json(loudness_after)},
@@ -363,6 +363,7 @@ PolishChannelsResult polish_channels(std::vector<std::vector<float>> channels, i
             c = std::move(r.samples);
             rep.regions_cut = r.regions_cut;
             rep.removed_sec = r.removed_sec;
+            rep.removed = std::move(r.removed);
         }
         rep.stages_run.push_back("cuts");
     }

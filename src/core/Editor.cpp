@@ -96,6 +96,7 @@ EditResult apply_cuts(const std::vector<float>& samples, int sample_rate,
             kept.push_back({cursor, c.start});
         }
         result.removed_sec += static_cast<double>(c.end - c.start) / sample_rate;
+        result.removed.emplace_back(static_cast<double>(c.start) / sample_rate, static_cast<double>(c.end) / sample_rate);
         cursor = c.end;
     }
     if (cursor < n) {

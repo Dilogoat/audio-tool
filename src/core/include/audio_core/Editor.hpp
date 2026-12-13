@@ -2,6 +2,7 @@
 
 #include "audio_core/Markers.hpp"
 
+#include <utility>
 #include <vector>
 
 namespace audio_core {
@@ -27,6 +28,8 @@ struct EditResult {
     double edited_sec = 0.0;
     double removed_sec = 0.0;
     int regions_cut = 0;
+    // The merged regions that were removed, in seconds of the input, in order.
+    std::vector<std::pair<double, double>> removed;
 };
 
 // Removes the selected marker regions and re-stitches the kept audio with a

@@ -91,6 +91,7 @@ struct PolishReport {
     int breaths_filled = 0;
 
     int regions_cut = 0;
+    std::vector<std::pair<double, double>> removed;  // seconds of the input
     double removed_sec = 0.0;
 
     double leveler_min_gain_db = 0.0;

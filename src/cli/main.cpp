@@ -129,6 +129,7 @@ void print_usage() {
         "  watch <dir>           Watch a folder and auto-process new audio files\n"
         "  sync <ref> <track...> Align double-ender tracks to a reference (call recording):\n"
         "                        offset + clock-drift correction -> <track>.synced.wav\n"
+        "  publish <wav>         Write <out-dir>/<name>.mp3 with tags, cover and chapters\n"
         "  init-config <file>    Write a default config/preset JSON\n"
         "  help                  Show this help\n\n"
         "OPTIONS:\n"
@@ -614,6 +615,9 @@ FileOutcome process_file(const Job& job, const audio_core::Pipeline& pipeline, c
         const fs::path polished_path = out_dir / (stem + ".polished.wav");
         const fs::path mp3_path = out_dir / (stem + ".polished.mp3");
         const fs::path before_path = out_dir / (stem + ".before.mp3");
+        const fs::path polished_srt_path = out_dir / (stem + ".polished.srt");
+        const fs::path polished_vtt_path = out_dir / (stem + ".polished.vtt");
+        const fs::path polished_txt_path = out_dir / (stem + ".polished.txt");
         const fs::path peaks_path = out_dir / (stem + ".peaks.json");
         const fs::path transcript_path = out_dir / (stem + ".transcript.json");
         const fs::path srt_path = out_dir / (stem + ".srt");
@@ -838,6 +842,13 @@ FileOutcome process_file(const Job& job, const audio_core::Pipeline& pipeline, c
             print_stage(opt, "save");
             polish_report = polished.report.to_json();
             polish_report["channels"] = polished.channels.size();
+            if (transcript) {
+                // Captions that match the polished audio, after any cuts.
+                const auto edited = audio_core::remap_transcript(*transcript, polished.report.removed);
+                audio_core::save_srt(polished_srt_path.string(), edited);
+                audio_core::save_vtt(polished_vtt_path.string(), edited);
+                audio_core::save_plain_text(polished_txt_path.string(), edited);
+            }
             audio_core::AudioFile::save_channels(polished_path.string(), polished.channels, audio.sample_rate);
             if (opt.preview) {
                 peaks["after"] = waveform_peaks(polished.channels, 2000);
@@ -1392,6 +1403,45 @@ int run_sync(const Options& opt) {
     }
 }
 
+// Re-encodes a finished WAV as a tagged MP3, so changing the title, cover or
+// chapters does not need the whole chain again.
+int run_publish(const Options& opt) {
+    Logger& log = Logger::instance();
+    if (opt.inputs.size() != 1) {
+        log.error("publish: give exactly one audio file");
+        return 2;
+    }
+    try {
+        const fs::path input(opt.inputs.front());
+        const fs::path out_dir = resolve_out_dir(opt, input.parent_path());
+        fs::create_directories(out_dir);
+        const fs::path out = out_dir / (input.stem().string() + ".mp3");
+        if (fs::weakly_canonical(out) == fs::weakly_canonical(input)) {
+            log.error("publish: refusing to overwrite the source file");
+            return 2;
+        }
+        const auto audio = audio_core::AudioFile::load_channels(input.string(), opt.max_minutes * 60.0);
+        audio_core::PodcastMetadata meta = opt.meta;
+        if (meta.title.empty()) {
+            meta.title = input.stem().string();
+        }
+        if (!opt.chapters_path.empty()) {
+            meta.chapters = audio_core::load_chapters(opt.chapters_path);
+        }
+        audio_core::Mp3Config cfg;
+        if (opt.bitrate_kbps > 0) {
+            cfg.bitrate_kbps = opt.bitrate_kbps;
+        }
+        print_stage(opt, "publish");
+        write_mp3(out, audio.channels, audio.sample_rate, meta, cfg);
+        log.info("wrote " + out.string());
+        return 0;
+    } catch (const std::exception& ex) {
+        log.error(std::string("publish: ") + ex.what());
+        return 1;
+    }
+}
+
 int run_init_config(const Options& opt) {
     Logger& log = Logger::instance();
     if (opt.inputs.empty()) {
@@ -1446,6 +1496,9 @@ int run_main(int argc, char** argv) {
     }
     if (opt.command == "sync") {
         return run_sync(opt);
+    }
+    if (opt.command == "publish") {
+        return run_publish(opt);
     }
 
     std::cerr << "Error: unknown command '" << opt.command << "'\n\n";

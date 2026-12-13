@@ -70,3 +70,17 @@ TEST_CASE("apply_cuts merges overlapping regions", "[editor]") {
     REQUIRE(result.regions_cut == 1);
     REQUIRE(result.removed_sec == Approx(1.5).margin(0.05));
 }
+
+TEST_CASE("apply_cuts reports the merged regions it removed", "[editor]") {
+    std::vector<float> x(10000, 0.1f);
+    audio_core::Marker a{audio_core::MarkerType::Pause, 0.10, 0.20};
+    audio_core::Marker b{audio_core::MarkerType::Pause, 0.15, 0.30};
+    audio_core::Marker c{audio_core::MarkerType::Pause, 0.50, 0.60};
+    audio_core::EditConfig cfg;
+    cfg.crossfade_ms = 0.0;
+    const auto r = audio_core::apply_cuts(x, 10000, {a, b, c}, cfg);
+    REQUIRE(r.removed.size() == 2);
+    REQUIRE(r.removed[0].first == Approx(0.10));
+    REQUIRE(r.removed[0].second == Approx(0.30));
+    REQUIRE(r.removed[1].second == Approx(0.60));
+}

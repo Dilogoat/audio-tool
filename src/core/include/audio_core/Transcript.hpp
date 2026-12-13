@@ -3,6 +3,7 @@
 #include <nlohmann/json.hpp>
 
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace audio_core {
@@ -89,6 +90,12 @@ std::string format_srt(const std::vector<Cue>& cues);
 std::string format_vtt(const std::vector<Cue>& cues);
 // One segment per line, text trimmed.
 std::string format_plain_text(const Transcript& transcript);
+
+// The transcript of an edited recording: words whose middle falls in a removed
+// region (seconds of the original, sorted, not overlapping) are dropped, later
+// times move earlier by the removed time before them, and segments are rebuilt
+// from their remaining words (empty ones are dropped).
+Transcript remap_transcript(const Transcript& transcript, const std::vector<std::pair<double, double>>& removed);
 
 void save_srt(const std::string& path, const Transcript& transcript, const CaptionConfig& config = {});
 void save_vtt(const std::string& path, const Transcript& transcript, const CaptionConfig& config = {});

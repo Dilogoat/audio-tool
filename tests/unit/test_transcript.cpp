@@ -6,6 +6,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <tuple>
 #include <vector>
 
 using audio_core::Segment;
@@ -262,4 +263,36 @@ TEST_CASE("Cues split at long pauses and sentence ends, and synthesize timing wi
     const auto c2 = audio_core::build_cues(blip);
     REQUIRE(c2.size() == 1);
     CHECK(c2[0].end_sec - c2[0].start_sec == Approx(0.7));
+}
+
+TEST_CASE("Remapping a transcript after cuts drops cut words and shifts the rest", "[transcript][edit]") {
+    audio_core::Transcript t;
+    audio_core::Segment seg;
+    for (const auto& [text, a, b] : std::vector<std::tuple<const char*, double, double>>{
+             {" So", 0.0, 0.4}, {" um", 1.0, 1.3}, {" we", 2.0, 2.2}, {" start", 2.2, 2.6}}) {
+        seg.words.push_back({text, a, b, 0.9f});
+    }
+    seg.start_sec = 0.0;
+    seg.end_sec = 2.6;
+    seg.text = " So um we start";
+    t.segments.push_back(seg);
+    audio_core::Segment gone;
+    gone.words.push_back({" cut", 5.0, 5.5, 0.9f});
+    gone.start_sec = 5.0;
+    gone.end_sec = 5.5;
+    t.segments.push_back(gone);
+
+    const auto r = audio_core::remap_transcript(t, {{0.9, 1.5}, {4.0, 6.0}});
+    REQUIRE(r.segments.size() == 1);
+    REQUIRE(r.segments[0].text == "So we start");
+    REQUIRE(r.segments[0].words.size() == 3);
+    REQUIRE(r.segments[0].words[1].start_sec == Approx(1.4));
+    REQUIRE(r.segments[0].end_sec == Approx(2.0));
+    REQUIRE(audio_core::remap_transcript(t, {}).segments.size() == 2);
+
+    // Words stored without their leading space still read as words.
+    for (auto& w : t.segments[0].words) {
+        w.text = w.text.substr(1);
+    }
+    REQUIRE(audio_core::remap_transcript(t, {{0.9, 1.5}}).segments[0].text == "So we start");
 }

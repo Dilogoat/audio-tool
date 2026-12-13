@@ -450,6 +450,69 @@ std::string format_plain_text(const Transcript& transcript) {
     return out;
 }
 
+Transcript remap_transcript(const Transcript& transcript, const std::vector<std::pair<double, double>>& removed) {
+    // Removed time before `t`; -1 when `t` is inside a removed region.
+    const auto shift = [&](double t, bool* inside) {
+        double before = 0.0;
+        for (const auto& [a, b] : removed) {
+            if (t >= b) {
+                before += b - a;
+            } else {
+                if (inside != nullptr) {
+                    *inside = t >= a;
+                }
+                if (t > a) {
+                    return t - before - (t - a);  // clamp into the join
+                }
+                break;
+            }
+        }
+        return t - before;
+    };
+    Transcript out;
+    out.language = transcript.language;
+    for (const auto& seg : transcript.segments) {
+        Segment kept;
+        for (const auto& w : seg.words) {
+            bool inside = false;
+            shift(0.5 * (w.start_sec + w.end_sec), &inside);
+            if (inside) {
+                continue;
+            }
+            Word moved = w;
+            moved.start_sec = shift(w.start_sec, nullptr);
+            moved.end_sec = (std::max)(moved.start_sec, shift(w.end_sec, nullptr));
+            kept.words.push_back(std::move(moved));
+        }
+        if (seg.words.empty()) {
+            // Segment without word timings: keep it whole unless its middle was cut.
+            bool inside = false;
+            shift(0.5 * (seg.start_sec + seg.end_sec), &inside);
+            if (!inside) {
+                Segment moved = seg;
+                moved.start_sec = shift(seg.start_sec, nullptr);
+                moved.end_sec = (std::max)(moved.start_sec, shift(seg.end_sec, nullptr));
+                out.segments.push_back(std::move(moved));
+            }
+            continue;
+        }
+        if (kept.words.empty()) {
+            continue;
+        }
+        kept.start_sec = kept.words.front().start_sec;
+        kept.end_sec = kept.words.back().end_sec;
+        // Whisper words may or may not carry their leading space.
+        for (const auto& w : kept.words) {
+            const std::string piece = trim(w.text);
+            if (!piece.empty()) {
+                kept.text += (kept.text.empty() ? "" : " ") + piece;
+            }
+        }
+        out.segments.push_back(std::move(kept));
+    }
+    return out;
+}
+
 void save_srt(const std::string& path, const Transcript& transcript, const CaptionConfig& config) {
     write_text_file(path, format_srt(build_cues(transcript, config)), "SRT captions");
 }
