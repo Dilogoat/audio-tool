@@ -1,247 +1,301 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Audio Tool — Cleanup &amp; Analysis for Voice Recordings</title>
-  <meta name="description" content="Native C++ desktop app and CLI for detecting breaths, clicks, and pauses in long-form voice recordings — with waveform visualization, batch processing, and surgical editing." />
-  <meta name="theme-color" content="#07080f" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;1,9..40,400&family=JetBrains+Mono:wght@400;500&family=Syne:wght@600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="assets/style.css" />
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>roomtone — podcast audio repair and mastering for Windows</title>
+<meta name="description" content="roomtone finds every breath, click and pause on a time-synced waveform, lets you review each one, then runs a ten-stage repair and mastering chain to −16 LUFS / −1 dBTP. Native C++ desktop app and CLI for Windows. Runs offline.">
+<link rel="canonical" href="https://audio-tool.sytes.net/">
+<meta name="theme-color" content="#0A0D0F">
+<meta name="color-scheme" content="dark">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="roomtone">
+<meta property="og:title" content="roomtone — find every breath, click and pause. Then fix the take.">
+<meta property="og:description" content="Podcast audio repair and mastering: review every detected problem, then polish to −16 LUFS / −1 dBTP. Native C++ desktop app + CLI for Windows.">
+<meta property="og:url" content="https://audio-tool.sytes.net/">
+<meta property="og:image" content="https://audio-tool.sytes.net/assets/og-image.png?v=1">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="roomtone: a clipped coral waveform turning into a clean cyan one, with −18.2 → −16.0 LUFS and +0.26 → −1.05 dBTP readouts">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="roomtone — podcast audio repair and mastering">
+<meta name="twitter:description" content="Review every breath, click and pause, then polish to −16 LUFS / −1 dBTP. Native C++ desktop app + CLI for Windows.">
+<meta name="twitter:image" content="https://audio-tool.sytes.net/assets/og-image.png?v=1">
+<link rel="icon" href="favicon.ico" sizes="32x32">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="site.webmanifest">
+<link rel="preload" href="assets/fonts/IBMPlexSans-Regular-Latin1.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="assets/fonts/IBMPlexSansCondensed-Bold-Latin1.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/style.css?v=1">
 </head>
 <body>
-  <div class="mesh"></div>
-  <div class="noise"></div>
+<a class="skip" href="#main">Skip to content</a>
 
-  <header class="nav">
-    <div class="container nav-inner">
-      <a class="brand" href="#top">
-        <span class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24"><path d="M4 10v4h2l5 4V6L6 10H4zm9.5 1.5c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.74 2.5-2.26 2.5-4.02z"/></svg>
-        </span>
-        Audio Tool
-      </a>
-      <nav class="nav-links">
-        <a href="#features">Features</a>
-        <a href="#formats">Formats</a>
-        <a href="#cli">CLI</a>
-        <a href="#docs">Docs</a>
-        <a class="btn btn-primary" href="https://github.com/Dilogoat/audio-tool/releases/latest" target="_blank" rel="noopener">Download v0.3.0</a>
-      </nav>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="/" aria-label="roomtone home">
+      <svg width="32" height="32" viewBox="0 0 64 64" aria-hidden="true"><rect x="1" y="1" width="62" height="62" rx="14" fill="#182025" stroke="#2B363C" stroke-width="2"/><path d="M9 32 L12 24 L14 39 L16 15 L20 15 L22 47 L24 17 L28 17 L30 37 L32 32" fill="none" stroke="#FF7A5C" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><path d="M32 32 C35 25 37 25 40 32 S45 39 48 32 S53 27 55 32" fill="none" stroke="#4FD1E0" stroke-width="4" stroke-linecap="round"/></svg>
+      <span class="wordmark" aria-hidden="true">room<span class="joint">_</span>tone</span>
+    </a>
+    <nav class="site-nav" aria-label="Sections">
+      <a href="#chain">Polish chain</a>
+      <a href="#results">Results</a>
+      <a href="#transcript">Transcript</a>
+      <a href="#sync">Sync</a>
+      <a href="#features">Features</a>
+      <a href="#download">Download</a>
+      <a href="#roadmap">Roadmap</a>
+    </nav>
+    <a class="btn btn--primary btn--sm" href="https://github.com/Dilogoat/audio-tool/releases">Download for Windows</a>
+  </div>
+</header>
+
+<main id="main">
+  <section class="hero" aria-labelledby="hero-h">
+    <div class="wrap stack">
+      <p class="eyebrow">Native C++ · Windows x64 · Desktop app + CLI · runs offline</p>
+      <h1 id="hero-h">Find every breath, click and pause. <span>Then fix the take.</span></h1>
+      <p class="lede">roomtone is a podcast cleanup tool for people who know what a true-peak ceiling is. It flags every problem on a time-synced waveform, lets you accept or reject each one, then runs a ten-stage repair and mastering chain to −16 LUFS. Your source files are never overwritten.</p>
+      <div class="btn-row">
+        <a class="btn btn--primary" href="https://github.com/Dilogoat/audio-tool/releases">Download the portable build</a>
+        <a class="btn btn--ghost" href="https://github.com/Dilogoat/audio-tool">Source on GitHub</a>
+      </div>
+      <div class="cmd" role="group" aria-label="Example command">
+        <span class="prompt" aria-hidden="true">&gt;</span>
+        <code><span class="tok-cmd">audio_tool_cli</span> <span class="tok-flag">analyze</span> <span class="tok-file">ep42.wav</span> <span class="tok-flag">--polish-all --mp3 --export-markers</span> all</code>
+      </div>
     </div>
-  </header>
+  </section>
 
-  <main id="top">
-    <section class="hero">
-      <div class="container hero-grid">
-        <div>
-          <div class="eyebrow"><span class="dot"></span> Native C++ · Windows x64 · GUI + CLI</div>
-          <h1>Find the noise.<br /><span class="gradient-text">Fix the take.</span></h1>
-          <p class="lead">
-            Audio Tool scans long-form voice recordings for breaths, mouth clicks, and dead air —
-            then shows you exactly where to work. Visualize, batch-process, attenuate, or surgically cut.
-            Your originals stay untouched.
-          </p>
-          <div class="hero-actions">
-            <a class="btn btn-primary" href="https://github.com/Dilogoat/audio-tool/releases/latest" target="_blank" rel="noopener">Get the portable build</a>
-            <a class="btn btn-secondary" href="https://github.com/Dilogoat/audio-tool" target="_blank" rel="noopener">View on GitHub</a>
-          </div>
-          <div class="stat-row">
-            <div class="stat"><strong>3</strong><span>artifact detectors</span></div>
-            <div class="stat"><strong>2</strong><span>apps (GUI + CLI)</span></div>
-            <div class="stat"><strong>0</strong><span>source overwrites</span></div>
-          </div>
-        </div>
-
-        <div class="hero-visual">
-          <div class="glass-card">
-            <div class="app-chrome">
-              <span></span><span></span><span></span>
-              <span class="app-title">audio_tool.exe — waveform + markers</span>
-            </div>
-            <div class="wave-wrap">
-              <canvas id="wave-canvas" aria-hidden="true"></canvas>
-            </div>
-            <div class="marker-legend">
-              <span class="legend-item"><span class="legend-swatch legend-pause"></span> Pause</span>
-              <span class="legend-item"><span class="legend-swatch legend-click"></span> Click</span>
-              <span class="legend-item"><span class="legend-swatch legend-breath"></span> Breath</span>
-            </div>
-          </div>
-          <div class="floating-badge">Composite score heatmap · Spectrogram overlay</div>
-        </div>
+  <section class="take" aria-label="Raw take to polished take">
+    <figure class="wrap stack">
+      <div class="take-frame">
+        <img src="assets/take.svg?v=1" width="1200" height="220" alt="A raw take on the left, clipped, humming and clicky, drawn in coral, becomes a level polished take on the right, drawn in cyan.">
+        <span class="take-label take-label--raw">RAW · −18.2 LUFS · +0.26 dBTP</span>
+        <span class="take-label take-label--fixed">POLISHED · −16.0 LUFS · −1.05 dBTP</span>
       </div>
-    </section>
+      <figcaption class="note">Measured on synthetic test material through the full chain.</figcaption>
+    </figure>
+  </section>
 
-    <section id="features">
-      <div class="container">
-        <div class="section-head">
-          <h2>Built for podcasters, editors, and engineers</h2>
-          <p>Heuristic DSP today. ML-ready tomorrow. One shared pipeline powers both the desktop UI and headless batch runner.</p>
-        </div>
-        <div class="feature-grid">
-          <article class="feature-card">
-            <div class="feature-icon">◎</div>
-            <h3>Smart detection</h3>
-            <p>RMS pause finder, transient click detector, and spectral breath heuristics — each tuned for spoken word, not music mastering.</p>
-          </article>
-          <article class="feature-card">
-            <div class="feature-icon">▤</div>
-            <h3>Visual workflow</h3>
-            <p>Waveform, energy envelope, composite heatmap, and spectrogram — time-synced, zoomable, click-to-seek playback.</p>
-          </article>
-          <article class="feature-card">
-            <div class="feature-icon">⚡</div>
-            <h3>Batch CLI</h3>
-            <p>Process folders recursively with JSON presets, structured reports, leveled logging, and script-friendly exit codes.</p>
-          </article>
-          <article class="feature-card">
-            <div class="feature-icon">✂</div>
-            <h3>Surgical cuts</h3>
-            <p>Physically remove flagged regions and crossfade the joins — or attenuate in place. Export cleaned or edited WAVs.</p>
-          </article>
-          <article class="feature-card">
-            <div class="feature-icon">🏷</div>
-            <h3>DAW labels</h3>
-            <p>Export Audacity labels, Adobe Audition CSV, Reaper marker CSV, FCP XML for Premiere, EDL for Resolve, plus universal CSV.</p>
-          </article>
-          <article class="feature-card">
-            <div class="feature-icon">🛡</div>
-            <h3>Safe by design</h3>
-            <p>Outputs always land in a separate folder. The tool refuses to overwrite your source files — ever.</p>
-          </article>
-        </div>
+  <section id="chain" class="section section--panel chain" aria-labelledby="chain-h">
+    <div class="wrap stack">
+      <div class="stack gap-10">
+        <h2 id="chain-h" class="h2">Ten stages, in the order an engineer would patch them</h2>
+        <p class="lede">Repair before dynamics, dynamics before loudness. Every stage can be bypassed, and the report records what each one changed. <code>--polish-all</code> switches on the recommended chain; each stage flag switches on one stage.</p>
       </div>
-    </section>
-
-    <section id="formats">
-      <div class="container">
-        <div class="section-head">
-          <h2>Open almost anything. Export lossless.</h2>
-          <p>Import common podcast and post-production formats via libsndfile. Analysis outputs are always high-quality WAV — your masters stay safe.</p>
-          <div class="format-strip">
-            <span class="format-pill highlight">MP3</span>
-            <span class="format-pill">WAV</span>
-            <span class="format-pill">FLAC</span>
-            <span class="format-pill">OGG</span>
-            <span class="format-pill">Opus</span>
-            <span class="format-pill">AIFF</span>
-            <span class="format-pill">CAF</span>
-            <span class="format-pill">W64</span>
-          </div>
-        </div>
-
-        <div class="pipeline">
-          <div class="pipe-step"><strong>Load</strong><span>WAV · MP3 · FLAC · OGG · Opus · AIFF</span></div>
-          <div class="pipe-step"><strong>Analyze</strong><span>Pauses · clicks · breaths</span></div>
-          <div class="pipe-step"><strong>Score</strong><span>Weighted heatmap timeline</span></div>
-          <div class="pipe-step"><strong>Remediate</strong><span>Attenuate or cut + crossfade</span></div>
-          <div class="pipe-step"><strong>Export</strong><span>Markers · labels · WAV</span></div>
-        </div>
-      </div>
-    </section>
-
-    <section id="cli">
-      <div class="container">
-        <div class="section-head">
-          <h2>Automate the boring parts</h2>
-          <p>The CLI shares the exact same DSP core as the GUI. Pipe it into your ingest workflow.</p>
-        </div>
-        <div class="terminal-grid">
-          <div class="terminal">
-            <div class="terminal-bar">
-              <span>analyze — single file</span>
-              <button class="copy-btn" data-copy="#cmd-analyze" type="button">Copy</button>
-            </div>
-            <pre id="cmd-analyze"><span class="tok-cmd">audio_tool_cli</span> <span class="tok-flag">analyze</span> <span class="tok-path">"D:\recordings\episode.mp3"</span> <span class="tok-flag">--labels</span>
-<span class="tok-out">→ episode.markers.json</span>
-<span class="tok-out">→ episode.report.json</span>
-<span class="tok-out">→ episode.labels.txt</span></pre>
-          </div>
-          <div class="terminal">
-            <div class="terminal-bar">
-              <span>batch — folder + cut</span>
-              <button class="copy-btn" data-copy="#cmd-batch" type="button">Copy</button>
-            </div>
-            <pre id="cmd-batch"><span class="tok-cmd">audio_tool_cli</span> <span class="tok-flag">batch</span> <span class="tok-path">"D:\recordings"</span> \
-  <span class="tok-flag">--out-dir</span> <span class="tok-path">"D:\out"</span> \
-  <span class="tok-flag">--cut</span> pauses,breaths <span class="tok-flag">-r</span> <span class="tok-flag">--force</span>
-<span class="tok-out">→ &lt;name&gt;.edited.wav per file</span>
-<span class="tok-out">→ batch-summary.json</span></pre>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section id="docs">
-      <div class="container">
-        <div class="section-head">
-          <h2>Documentation</h2>
-          <p>Everything you need to run, configure, and extend the tool.</p>
-        </div>
-        <div class="docs-grid">
-          <article class="doc-card">
-            <h3>Quick start</h3>
-            <ul>
-              <li>Download the portable zip from <a href="https://github.com/Dilogoat/audio-tool/releases/latest">Releases</a></li>
-              <li>Keep all DLLs next to the EXE files</li>
-              <li>Run <code>audio_tool.exe</code> or <code>audio_tool_cli.exe help</code></li>
-              <li>Open WAV, MP3, FLAC, OGG, Opus, or AIFF — analyze — export</li>
-            </ul>
-          </article>
-          <article class="doc-card">
-            <h3>CLI outputs</h3>
-            <ul>
-              <li><code>&lt;name&gt;.markers.json</code> — event timeline</li>
-              <li><code>&lt;name&gt;.report.json</code> — per-file summary</li>
-              <li><code>&lt;name&gt;.cleaned.wav</code> — with <code>--clean</code></li>
-              <li><code>&lt;name&gt;.edited.wav</code> — with <code>--cut</code></li>
-              <li><code>&lt;name&gt;.labels.txt</code> — with <code>--labels</code></li>
-            </ul>
-          </article>
-          <article class="doc-card">
-            <h3>Presets</h3>
-            <ul>
-              <li><code>audio_tool_cli init-config mypreset.json</code></li>
-              <li>Edit detector thresholds, weights, and clean settings</li>
-              <li>Pass <code>--config presets\podcast.json</code> to batch runs</li>
-            </ul>
-          </article>
-          <article class="doc-card">
-            <h3>Build from source</h3>
-            <ul>
-              <li>MSVC 14.50+ (VS 2026 Build Tools), CMake 3.24+, Ninja, vcpkg manifest mode</li>
-              <li><code>cmake --preset default && cmake --build --preset default</code></li>
-              <li>38 unit tests via <code>ctest --preset default</code></li>
-              <li>Full instructions in the <a href="https://github.com/Dilogoat/audio-tool/blob/main/README.md">README</a></li>
-            </ul>
-          </article>
-        </div>
-
-        <div class="cta">
-          <h2>Ready to clean up your backlog?</h2>
-          <p>Grab the latest Windows x64 build — no installer, no source overwrites, no nonsense.</p>
-          <a class="btn btn-primary" href="https://github.com/Dilogoat/audio-tool/releases/latest" target="_blank" rel="noopener">Download latest release</a>
-        </div>
-      </div>
-    </section>
-  </main>
-
-  <footer>
-    <div class="container footer-inner">
-      <span>Audio Tool · Native voice cleanup &amp; analysis</span>
-      <span>
-        <a href="https://github.com/Dilogoat/audio-tool">Repository</a>
-        ·
-        <a href="https://github.com/Dilogoat/audio-tool/blob/main/README.md">README</a>
-        ·
-        <a href="https://github.com/Dilogoat/audio-tool/releases">Releases</a>
-      </span>
+      <ol class="stages">
+        <li class="stage"><div class="stage-top"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=1#declip"/></svg><span>01</span></div><h3>Declip</h3><p>Rebuilds flat-topped peaks by constrained AR (LSAR) interpolation.</p><code>--declip</code></li>
+        <li class="stage"><div class="stage-top"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=1#dehum"/></svg><span>02</span></div><h3>De-hum</h3><p>Finds 50 or 60 Hz mains and notches its harmonics; no-op if absent.</p><code>--dehum</code></li>
+        <li class="stage"><div class="stage-top"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=1#high-pass"/></svg><span>03</span></div><h3>High-pass + plosives</h3><p>80 Hz Butterworth high-pass with dynamic low-band plosive suppression.</p><code>--highpass</code></li>
+        <li class="stage"><div class="stage-top"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=1#click-repair"/></svg><span>04</span></div><h3>Click repair</h3><p>Mouth clicks re-synthesized from the surrounding audio, not ducked.</p><code>--repair-clicks</code></li>
+        <li class="stage"><div class="stage-top"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=1#noise-reduction"/></svg><span>05</span></div><h3>Denoise</h3><p>Spectral gating with a noise profile learned from the pauses it already found.</p><code>--denoise 12</code></li>
+        <li class="stage"><div class="stage-top"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=1#de-esser"/></svg><span>06</span></div><h3>De-ess</h3><p>Split-band (5–9 kHz), so only the sibilant band moves.</p><code>--deess</code></li>
+        <li class="stage"><div class="stage-top"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=1#room-tone"/></svg><span>07</span></div><h3>Breaths → room tone</h3><p>Keep, attenuate, or replace with room tone captured from the recording.</p><code>--breaths room_tone</code></li>
+        <li class="stage"><div class="stage-top"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=1#pause-trim"/></svg><span>08</span></div><h3>Cuts</h3><p>Long pauses shortened to N seconds, fillers removed, joins crossfaded.</p><code>--cut pauses --pause-keep 0.4</code></li>
+        <li class="stage"><div class="stage-top"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=1#leveler"/></svg><span>09</span></div><h3>Leveler</h3><p>Evens out the quiet guest and the loud host.</p><code>--level</code></li>
+        <li class="stage stage--target"><div class="stage-top"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=1#loudness-meter"/></svg><span>10</span></div><h3>Loudness normalize</h3><p>BS.1770-4 to −16 LUFS, look-ahead true-peak limited at −1 dBTP.</p><code>--normalize -16 --true-peak -1</code></li>
+        <li class="stage stage--out"><div class="stage-top"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=1#mp3-chapters"/></svg><span>out</span></div><h3>WAV / MP3 + ID3 chapters</h3><p>Polished WAV, plus a CBR MP3 with ID3v2.3 tags, cover art and chapters.</p><code>--mp3 --cover art.jpg --chapters ep42.txt</code></li>
+      </ol>
+      <p class="note">Everything before the cuts keeps the file length, so marker times stay valid. Rejected markers are excluded from every render.</p>
     </div>
-  </footer>
+  </section>
 
-  <script src="assets/main.js"></script>
+  <section id="results" class="section results" aria-labelledby="results-h">
+    <div class="wrap stack">
+      <div class="section-head">
+        <h2 id="results-h" class="h2">Measured, not claimed</h2>
+        <p>Numbers from the project’s own test runs on synthetic and text-to-speech material. Real recordings will land differently; the app shows you its readout either way.</p>
+      </div>
+      <dl class="tiles">
+        <div class="tile"><dt>Integrated loudness</dt><dd class="value"><span class="raw">−18.2</span> <span class="arrow">→</span> <span class="fixed">−16.0</span></dd><dd class="unit">LUFS · target −16</dd></div>
+        <div class="tile"><dt>True peak</dt><dd class="value"><span class="warn">+0.26</span> <span class="arrow">→</span> <span class="fixed">−1.05</span></dd><dd class="unit">dBTP · ceiling −1.0</dd></div>
+        <div class="tile"><dt>Noise floor</dt><dd class="value"><span class="raw">−37.0</span> <span class="arrow">→</span> <span class="fixed">−47.8</span></dd><dd class="unit">dBFS · profile from pauses</dd></div>
+        <div class="tile"><dt>Loudness range</dt><dd class="value"><span class="raw">4.2</span> <span class="arrow">→</span> <span class="fixed">3.2</span></dd><dd class="unit">LU · after the leveler</dd></div>
+        <div class="tile"><dt>Local transcript</dt><dd class="value">1.7 s</dd><dd class="unit">for 40 words · whisper.cpp, CPU</dd></div>
+        <div class="tile"><dt>Double-ender sync</dt><dd class="value">0.08 ms</dd><dd class="unit">fit residual · +2.5000 s, +120.6 ppm</dd></div>
+      </dl>
+    </div>
+  </section>
+
+  <section id="transcript" class="section section--panel" aria-labelledby="transcript-h">
+    <div class="wrap split">
+      <div class="stack">
+        <p class="eyebrow">Transcript layer</p>
+        <h2 id="transcript-h" class="h2">Ums, uhs and stutters become markers you can review</h2>
+        <p class="lede">whisper.cpp runs in-process on your CPU, so nothing leaves your machine. A verbatim prompt keeps the disfluencies that whisper normally drops; word timings come from DTW alignment, and marker edges are moved to quiet points so cuts are clean.</p>
+        <ul class="facts">
+          <li><span class="k">40 words</span><span>transcribed in 1.7 s on a text-to-speech test clip</span></li>
+          <li><span class="k">5 fillers</span><span>found, boundaries within ~20 ms of the truth</span></li>
+          <li><span class="k">24.3 → 17.7 s</span><span>after cutting long pauses and fillers</span></li>
+          <li><span class="k">SRT + VTT</span><span>captions, ≤ 42 characters × 2 lines, split on word timings</span></li>
+        </ul>
+        <p class="note">Models are not bundled: download a ggml model once (for example <code>ggml-base.en.bin</code>, 148 MB).</p>
+      </div>
+      <div class="figs">
+        <figure class="card">
+          <figcaption class="card-head">How fillers and repeats are marked (illustration)</figcaption>
+          <p class="transcript"><span class="t">00:12.4</span>So <span class="filler">um</span> the first thing we did was <span class="repeat">the</span> the room. <span class="filler">You know,</span> we hung two blankets and <span class="filler">uh</span> moved the mic closer.</p>
+          <p class="legend"><span class="l-filler">filler / repeat, cut on accept</span><span>last copy of a repeat is kept</span></p>
+        </figure>
+        <figure class="card">
+          <figcaption class="card-head">Transcribe, mark fillers, then cut them with the pauses</figcaption>
+<pre class="code"><code>audio_tool_cli analyze ep42.wav <span class="tok-flag">--transcribe</span> \
+  <span class="tok-flag">--model</span> ggml-base.en.bin <span class="tok-flag">--fillers</span>
+audio_tool_cli analyze ep42.wav <span class="tok-flag">--fillers</span> \
+  <span class="tok-flag">--cut</span> pauses,fillers,repeats <span class="tok-flag">--pause-keep</span> 0.4
+<span class="tok-out">→ ep42.transcript.json  ep42.srt  ep42.vtt  ep42.edited.wav</span></code></pre>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section id="sync" class="section" aria-labelledby="sync-h">
+    <div class="wrap split">
+      <div class="stack">
+        <p class="eyebrow">Double-ender sync</p>
+        <h2 id="sync-h" class="h2">Line up every guest’s local recording with the call</h2>
+        <p class="lede">Envelope cross-correlation proposes candidate offsets, GCC-PHAT confirms the right one, and measurements along the file are fitted to a line with outlier rejection. That gives the start offset and the recorder’s clock drift; each track is then resampled onto the reference timeline, so every file drops into a DAW at 0:00.</p>
+        <p class="note">Test: a synthetic guest track shifted by 2.5 s with 120 ppm of clock drift.</p>
+      </div>
+      <div class="figs">
+        <figure class="card">
+          <figcaption class="card-head">Known shift vs. what sync estimated</figcaption>
+          <div class="table-scroll">
+            <table class="data">
+              <thead><tr><th scope="col">Quantity</th><th scope="col">True</th><th scope="col">Estimated</th></tr></thead>
+              <tbody>
+                <tr><th scope="row">Start offset</th><td>2.5 s</td><td class="fixed">+2.5000 s</td></tr>
+                <tr><th scope="row">Clock drift</th><td>120 ppm</td><td class="fixed">+120.6 ppm</td></tr>
+                <tr><th scope="row">Fit residual</th><td>—</td><td class="fixed">0.08 ms</td></tr>
+                <tr><th scope="row">Error after 2 min</th><td>—</td><td class="fixed">0.06 ms</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </figure>
+        <figure class="card">
+          <figcaption class="card-head">Sync two guests to the call recording</figcaption>
+<pre class="code"><code>audio_tool_cli <span class="tok-flag">sync</span> call.wav guest1.wav guest2.wav \
+  <span class="tok-flag">--out-dir</span> aligned
+<span class="tok-out">→ guest1.synced.wav  guest2.synced.wav  sync-report.json</span></code></pre>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section id="features" class="section section--panel features" aria-labelledby="features-h">
+    <div class="wrap stack">
+      <h2 id="features-h" class="h2">Review every edit. Then let it run by itself.</h2>
+      <div class="grid-lines">
+        <article class="feature"><span class="c-coral"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=1#click-repair"/></svg></span><h3>Detection tuned for speech</h3><p>Breaths, mouth clicks and plosives, and long pauses, scored into one composite heatmap.</p></article>
+        <article class="feature"><span class="c-text"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=1#multitrack"/></svg></span><h3>Four views, one timeline</h3><p>Waveform, RMS envelope, heatmap and spectrogram, zoomed and scrolled together.</p></article>
+        <article class="feature"><span class="c-cyan"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=1#retake"/></svg></span><h3>Reviewable sessions</h3><p>Accept or reject every marker, save the session, and pick it up later. Re-runs carry your decisions over.</p></article>
+        <article class="feature"><span class="c-text"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=1#filler-words"/></svg></span><h3>Markers into your DAW</h3><p>CSV, EDL for Resolve, FCP XML, Reaper, Audition and Audacity label tracks.</p></article>
+        <article class="feature"><span class="c-cyan"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=1#mp3-chapters"/></svg></span><h3>Publish-ready MP3</h3><p>ID3 tags, cover art and chapters from a text or Podlove JSON file, with integrated LUFS, LRA and true peak in every report.</p></article>
+        <article class="feature"><span class="c-cyan"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=1#captions"/></svg></span><h3>Captions that follow the words</h3><p>Word-timed transcript JSON, SRT and WebVTT captions and plain text, all generated locally.</p></article>
+        <article class="feature"><span class="c-cyan"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=1#double-ender-sync"/></svg></span><h3>Double-ender sync</h3><p>Aligns each guest’s local recording to the call: start offset plus clock drift, rendered onto one timeline.</p></article>
+        <article class="feature"><span class="c-text"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=1#templates-ducking"/></svg></span><h3>Batch and watch folders</h3><p>Point it at an inbox; new files are analysed and processed as they land. Presets, logs and JSON reports.</p></article>
+        <article class="feature"><span class="c-text"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=1#room-tone"/></svg></span><h3>Your originals stay put</h3><p>Every render goes to a separate output folder. Source files are never modified.</p></article>
+      </div>
+    </div>
+  </section>
+
+  <section id="download" class="section" aria-labelledby="download-h">
+    <div class="wrap split">
+      <div class="stack">
+        <h2 id="download-h" class="h2">Same DSP in the app and the CLI</h2>
+        <p class="lede">One shared pipeline. Tune a preset by ear in the desktop app, then run it headless on a folder with the exact same result.</p>
+        <div class="card download-box">
+          <h3>Windows x64, portable</h3>
+          <ul>
+            <li>Download the zip from GitHub Releases, unzip, run. No installer; keep the DLLs next to the EXEs.</li>
+            <li><code>audio_tool.exe</code> is the desktop app; <code>audio_tool_cli.exe help</code> lists every flag.</li>
+            <li>Opens WAV, MP3, FLAC, OGG, Opus, AIFF, CAF, W64 / RF64.</li>
+            <li>Or build from source with CMake, Ninja and vcpkg.</li>
+          </ul>
+          <div class="btn-row">
+            <a class="btn btn--primary" href="https://github.com/Dilogoat/audio-tool/releases">Download from Releases</a>
+            <a class="btn btn--ghost" href="https://github.com/Dilogoat/audio-tool/blob/main/README.md">Read the README</a>
+          </div>
+        </div>
+      </div>
+      <div class="figs">
+        <figure class="card">
+          <figcaption class="card-head">Polish one episode and publish the MP3</figcaption>
+<pre class="code"><code>audio_tool_cli analyze ep42.wav <span class="tok-flag">--polish-all</span> \
+  <span class="tok-flag">--breaths</span> room_tone <span class="tok-flag">--mp3</span> <span class="tok-flag">--title</span> "Ep 42" \
+  <span class="tok-flag">--cover</span> art.jpg <span class="tok-flag">--chapters</span> ep42.txt
+<span class="tok-out">→ audio-tool-out\ep42.polished.wav  ep42.polished.mp3</span></code></pre>
+        </figure>
+        <figure class="card">
+          <figcaption class="card-head">Trim pauses across a folder, markers for every DAW</figcaption>
+<pre class="code"><code>audio_tool_cli batch "D:\recordings" <span class="tok-flag">-r</span> \
+  <span class="tok-flag">--cut</span> pauses <span class="tok-flag">--pause-keep</span> 0.4 <span class="tok-flag">--export-markers</span> all</code></pre>
+        </figure>
+        <figure class="card">
+          <figcaption class="card-head">Watch an inbox folder</figcaption>
+<pre class="code"><code>audio_tool_cli watch "D:\inbox" <span class="tok-flag">--out-dir</span> "D:\prepared" \
+  <span class="tok-flag">--config</span> presets\podcast-polish.json <span class="tok-flag">--polish</span></code></pre>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section id="roadmap" class="section section--panel roadmap" aria-labelledby="roadmap-h">
+    <div class="wrap stack">
+      <div class="section-head">
+        <h2 id="roadmap-h" class="h2">Roadmap</h2>
+        <p>Three phases are in the current build. Multitrack is next.</p>
+      </div>
+      <ol class="phases">
+        <li class="phase phase--shipped">
+          <span class="badge badge--shipped">Shipped</span>
+          <h3><span class="mono">Phase 1</span>Repair, polish, publish</h3>
+          <ul>
+            <li><svg class="icon icon--22" aria-hidden="true"><use href="assets/icons.svg?v=1#click-repair"/></svg><span>Breath, click and pause detection with review sessions</span></li>
+            <li><svg class="icon icon--22" aria-hidden="true"><use href="assets/icons.svg?v=1#loudness-meter"/></svg><span>Ten-stage polish chain, −16 LUFS / −1 dBTP</span></li>
+            <li><svg class="icon icon--22" aria-hidden="true"><use href="assets/icons.svg?v=1#mp3-chapters"/></svg><span>MP3 with ID3 tags, cover and chapters</span></li>
+          </ul>
+        </li>
+        <li class="phase phase--shipped">
+          <span class="badge badge--shipped">Shipped</span>
+          <h3><span class="mono">Phase 2</span>Transcript core</h3>
+          <ul>
+            <li><svg class="icon icon--22" aria-hidden="true"><use href="assets/icons.svg?v=1#transcript"/></svg><span>Local whisper.cpp transcript with word timings</span></li>
+            <li><svg class="icon icon--22" aria-hidden="true"><use href="assets/icons.svg?v=1#filler-words"/></svg><span>Filler words and repeats as reviewable markers</span></li>
+            <li><svg class="icon icon--22" aria-hidden="true"><use href="assets/icons.svg?v=1#captions"/></svg><span>SRT and VTT captions</span></li>
+          </ul>
+        </li>
+        <li class="phase phase--next">
+          <span class="badge badge--next">Sync shipped · multitrack next</span>
+          <h3><span class="mono">Phase 3</span>Double-enders and multitrack</h3>
+          <ul>
+            <li><svg class="icon icon--22" aria-hidden="true" data-shipped><use href="assets/icons.svg?v=1#double-ender-sync"/></svg><span>Double-ender sync: offset + clock drift (shipped)</span></li>
+            <li><svg class="icon icon--22" aria-hidden="true"><use href="assets/icons.svg?v=1#multitrack"/></svg><span>Multitrack sessions (next)</span></li>
+          </ul>
+        </li>
+        <li class="phase phase--planned">
+          <span class="badge badge--planned">Planned</span>
+          <h3><span class="mono">Phase 4</span>Smarter, faster publishing</h3>
+          <ul>
+            <li><svg class="icon icon--22" aria-hidden="true"><use href="assets/icons.svg?v=1#crosstalk-gate"/></svg><span>Crosstalk gate</span></li>
+            <li><svg class="icon icon--22" aria-hidden="true"><use href="assets/icons.svg?v=1#diarization"/></svg><span>Speaker diarization</span></li>
+            <li><svg class="icon icon--22" aria-hidden="true"><use href="assets/icons.svg?v=1#ml-detector"/></svg><span>ML artifact detector</span></li>
+            <li><svg class="icon icon--22" aria-hidden="true"><use href="assets/icons.svg?v=1#templates-ducking"/></svg><span>Templates and music ducking</span></li>
+            <li><svg class="icon icon--22" aria-hidden="true"><use href="assets/icons.svg?v=1#social-clips"/></svg><span>Social clips</span></li>
+          </ul>
+        </li>
+      </ol>
+    </div>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <span>roomtone · voice cleanup and polish for podcasts · fonts: IBM Plex, <a href="assets/fonts/OFL.txt">SIL OFL 1.1</a></span>
+    <nav aria-label="Project links"><a href="https://github.com/Dilogoat/audio-tool">Repository</a><a href="https://github.com/Dilogoat/audio-tool/blob/main/README.md">README</a><a href="https://github.com/Dilogoat/audio-tool/releases">Releases</a></nav>
+  </div>
+</footer>
 </body>
 </html>

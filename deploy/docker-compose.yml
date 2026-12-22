@@ -1,0 +1,42 @@
+# roomtone website: static files served by a private Caddy container.
+# Lives at /opt/roomtone/docker-compose.yml on the server; managed by deploy/deploy.{sh,ps1}.
+#
+# - No published ports: the existing front Caddy (which owns 80/443 and TLS) reaches this
+#   container as http://roomtone-web:80 over the roomtone_edge network.
+# - ./site is a real directory holding releases/<timestamp>/ plus a relative symlink
+#   `current -> releases/<timestamp>`. Because the symlink lives *inside* the bind mount and is
+#   relative, an atomic swap of it on the host is visible in the container immediately.
+#   Caddy serves /srv/site/current.
+# - This stack owns the roomtone_edge network. Use `docker compose -p roomtone stop`, not `down`,
+#   while the front proxy is attached to it (down would try to remove the network).
+name: roomtone
+
+services:
+  roomtone-web:
+    image: caddy:2-alpine
+    container_name: roomtone-web
+    restart: unless-stopped
+    volumes:
+      - ./site:/srv/site:ro
+      - ./Caddyfile.web:/etc/caddy/Caddyfile:ro
+    networks:
+      - roomtone_edge
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+networks:
+  roomtone_edge:
+    name: roomtone_edge

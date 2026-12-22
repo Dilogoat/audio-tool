@@ -1,0 +1,9 @@
+# --- roomtone site (managed by audio-tool/deploy) ---
+# Append to the EXISTING front Caddyfile (the lead does this by hand; see deploy/README.md).
+# Requires the front Caddy container to be attached to the docker network `roomtone_edge`.
+audio-tool.sytes.net {
+	encode zstd gzip
+	header Strict-Transport-Security "max-age=31536000"
+	reverse_proxy roomtone-web:80
+}
+# --- end roomtone site ---

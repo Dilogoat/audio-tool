@@ -20,9 +20,14 @@ bool type_selected(MarkerType type, const EditConfig& cfg) {
             return cfg.cut_clicks;
         case MarkerType::Breath:
             return cfg.cut_breaths;
-        default:
+        case MarkerType::Filler:
+            return cfg.cut_fillers;
+        case MarkerType::Repeat:
+            return cfg.cut_repeats;
+        case MarkerType::Speech:
             return false;
     }
+    return false;
 }
 
 }  // namespace
@@ -43,19 +48,26 @@ EditResult apply_cuts(const std::vector<float>& samples, int sample_rate,
 
     // Collect cut intervals from selected marker types.
     std::vector<Interval> cuts;
+    std::vector<const Marker*> chosen;
     for (const auto& m : markers) {
-        if (!type_selected(m.type, config)) {
-            continue;
+        if (type_selected(m.type, config)) {
+            chosen.push_back(&m);
         }
+    }
+    for (const auto& m : config.forced) {
+        chosen.push_back(&m);
+    }
+    for (const Marker* mp : chosen) {
+        const Marker& m = *mp;
         long long s = static_cast<long long>(m.start_sec * sample_rate);
         long long e = static_cast<long long>(m.end_sec * sample_rate);
         s = (std::max)(0LL, (std::min)(s, n));
         e = (std::max)(0LL, (std::min)(e, n));
         if (m.type == MarkerType::Pause && pause_keep > 0) {
-            // Leave a small gap centered in the pause.
-            const long long mid = (s + e) / 2;
-            s = (std::max)(s, mid - pause_keep / 2);
-            e = (std::min)(e, mid + pause_keep / 2);
+            // Shorten the pause to pause_keep: keep half of it at each edge
+            // and cut the middle, so the join lands in silence.
+            s += pause_keep / 2;
+            e -= pause_keep - pause_keep / 2;
         }
         if (e > s) {
             cuts.push_back({s, e});
@@ -91,6 +103,7 @@ EditResult apply_cuts(const std::vector<float>& samples, int sample_rate,
             kept.push_back({cursor, c.start});
         }
         result.removed_sec += static_cast<double>(c.end - c.start) / sample_rate;
+        result.removed.emplace_back(static_cast<double>(c.start) / sample_rate, static_cast<double>(c.end) / sample_rate);
         cursor = c.end;
     }
     if (cursor < n) {

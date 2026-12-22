@@ -1,0 +1,6 @@
+# Files in this folder run or are parsed on Linux: keep LF endings even with core.autocrlf=true.
+*.sh       text eol=lf
+*.yml      text eol=lf
+*.caddy    text eol=lf
+Caddyfile* text eol=lf
+*.ps1      text eol=crlf
